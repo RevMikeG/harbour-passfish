@@ -134,7 +134,7 @@ private:
         connect(p,&QProcess::errorOccurred,this,[this,p](QProcess::ProcessError){
             fail(p,"Could not execute Pass CLI. Check the terminal session.");
         });
-        connect(p,QOverload<int,QProcess::ExitStatus>::of(&QProcess::finished),this,
+        connect(p,static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),this,
                 [this,p,kind](int code,QProcess::ExitStatus status){
             if(active!=p) return;
             if(code!=0 || status!=QProcess::NormalExit) {
