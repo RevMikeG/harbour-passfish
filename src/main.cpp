@@ -720,6 +720,9 @@ int main(int argc,char *argv[]) {
         if(std::strcmp(argv[1],"--native-storage-probe-write")==0) return secureProbeMain(argc,argv,"write");
         if(std::strcmp(argv[1],"--native-storage-probe-read")==0) return secureProbeMain(argc,argv,"read");
         if(std::strcmp(argv[1],"--native-storage-probe-delete")==0) return secureProbeMain(argc,argv,"delete");
+        if(std::strcmp(argv[1],"--native-collection-probe-write")==0) return secureProbeMain(argc,argv,"write",true);
+        if(std::strcmp(argv[1],"--native-collection-probe-read")==0) return secureProbeMain(argc,argv,"read",true);
+        if(std::strcmp(argv[1],"--native-collection-probe-delete")==0) return secureProbeMain(argc,argv,"delete",true);
         if(std::strcmp(argv[1],"--keyboard-bridge")==0) return keyboardBridgeMain(argc,argv);
         if(std::strcmp(argv[1],"--service-login")==0) return terminalCommand("login");
         if(std::strcmp(argv[1],"--service-unlock")==0) return terminalCommand("unlock");

@@ -10,6 +10,8 @@
 #include <Secrets/storesecretrequest.h>
 #include <Secrets/storedsecretrequest.h>
 #include <Secrets/deletesecretrequest.h>
+#include <Secrets/createcollectionrequest.h>
+#include <Secrets/deletecollectionrequest.h>
 #include <Secrets/result.h>
 #include <sys/resource.h>
 #include <unistd.h>
@@ -32,7 +34,7 @@ void fingerprint(QByteArray &data) {
 }
 }
 
-int secureProbeMain(int argc,char *argv[],const char *action) {
+int secureProbeMain(int argc,char *argv[],const char *action,bool collection) {
     QCoreApplication app(argc,argv);
     QCoreApplication::setApplicationName("harbour-passfish");
     struct rlimit limit={0,0};
@@ -44,23 +46,52 @@ int secureProbeMain(int argc,char *argv[],const char *action) {
     SecretManager manager;
     // A fixed test-only name. No arbitrary read/write interface and no production
     // key or session material is accepted, generated or returned by this command.
-    const Secret::Identifier id(QStringLiteral("harbour-passfish-native-storage-probe-v1"),
-                                QString(),SecretManager::DefaultStoragePluginName);
+    const QString collectionName=QStringLiteral("harbour-passfish-native-storage-probe-v2");
+    const QString encryptedPlugin=SecretManager::DefaultEncryptedStoragePluginName;
+    const Secret::Identifier id=collection
+        ? Secret::Identifier(QStringLiteral("probe"),collectionName,encryptedPlugin)
+        : Secret::Identifier(QStringLiteral("harbour-passfish-native-storage-probe-v1"),
+                             QString(),SecretManager::DefaultStoragePluginName);
     if(std::strcmp(action,"write")==0) {
         QFile random(QStringLiteral("/dev/urandom"));
         if(!random.open(QIODevice::ReadOnly)) return 1;
         QByteArray dummy=random.read(32);
         if(dummy.size()!=32) { dummy.fill(0); return 1; }
+        if(collection) {
+            // Create a dedicated encrypted collection only; do not reuse or
+            // overwrite an existing probe or any production collection.
+            CreateCollectionRequest create;
+            create.setManager(&manager);
+            create.setCollectionName(collectionName);
+            create.setCollectionLockType(CreateCollectionRequest::DeviceLock);
+            create.setStoragePluginName(encryptedPlugin);
+            create.setEncryptionPluginName(encryptedPlugin);
+            create.setAuthenticationPluginName(SecretManager::DefaultAuthenticationPluginName);
+            create.setDeviceLockUnlockSemantic(SecretManager::DeviceLockRelock);
+            create.setAccessControlMode(SecretManager::OwnerOnlyMode);
+            create.setUserInteractionMode(SecretManager::SystemInteraction);
+            create.startRequest();
+            create.waitForFinished();
+            if(create.result().code()!=Result::Succeeded) {
+                dummy.fill(0);
+                return failed("collection create",create.result());
+            }
+        }
         Secret secret(id);
         secret.setType(Secret::TypeBlob);
         secret.setData(dummy);
         StoreSecretRequest request;
         request.setManager(&manager);
-        request.setSecretStorageType(StoreSecretRequest::StandaloneDeviceLockSecret);
-        request.setDeviceLockUnlockSemantic(SecretManager::DeviceLockRelock);
-        request.setAccessControlMode(SecretManager::OwnerOnlyMode);
-        request.setEncryptionPluginName(SecretManager::DefaultEncryptionPluginName);
-        request.setAuthenticationPluginName(SecretManager::DefaultAuthenticationPluginName);
+        if(collection) {
+            // CollectionSecret inherits its encryption and access policy.
+            request.setSecretStorageType(StoreSecretRequest::CollectionSecret);
+        } else {
+            request.setSecretStorageType(StoreSecretRequest::StandaloneDeviceLockSecret);
+            request.setDeviceLockUnlockSemantic(SecretManager::DeviceLockRelock);
+            request.setAccessControlMode(SecretManager::OwnerOnlyMode);
+            request.setEncryptionPluginName(SecretManager::DefaultEncryptionPluginName);
+            request.setAuthenticationPluginName(SecretManager::DefaultAuthenticationPluginName);
+        }
         request.setUserInteractionMode(SecretManager::SystemInteraction);
         request.setSecret(secret);
         request.startRequest();
@@ -90,6 +121,18 @@ int secureProbeMain(int argc,char *argv[],const char *action) {
         return 0;
     }
     if(std::strcmp(action,"delete")==0) {
+        if(collection) {
+            DeleteCollectionRequest request;
+            request.setManager(&manager);
+            request.setCollectionName(collectionName);
+            request.setStoragePluginName(encryptedPlugin);
+            request.setUserInteractionMode(SecretManager::SystemInteraction);
+            request.startRequest();
+            request.waitForFinished();
+            if(request.result().code()!=Result::Succeeded) return failed("collection delete",request.result());
+            std::puts("PASS native collection probe deleted");
+            return 0;
+        }
         DeleteSecretRequest request;
         request.setManager(&manager);
         request.setIdentifier(id);

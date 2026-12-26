@@ -302,3 +302,26 @@ fallback or actual Proton session access. Only the probe fingerprint is
 printed, not the dummy bytes. Qt/Sailfish runtime verification is required.
 Success does not establish resistance to all same-UID attacks or demonstrate
 that the CLI itself can restore its session; that is a separate next step.
+
+### 0.7.3-3 encrypted collection probe
+
+On a device where the original standalone probe returns authentication error 11
+after reboot, compare a separate owner-only collection using the default native
+encrypted-storage plugin. It retains the DeviceLockRelock policy and uses no
+plaintext fallback. Its name and dummy value are independent of the original
+probe; the original commands remain available for comparison and cleanup.
+
+    harbour-passfish --native-collection-probe-write
+    harbour-passfish --native-collection-probe-read
+
+Compare the SHA-256 fingerprints, reboot and unlock the device, then run only:
+
+    harbour-passfish --native-collection-probe-read
+
+Do not run write again until the test has completed. If creation or storage
+fails, a partial test collection may remain; the explicit cleanup command
+removes only that fixed disposable collection:
+
+    harbour-passfish --native-collection-probe-delete
+
+No actual Proton session or encryption key is migrated by this release.
