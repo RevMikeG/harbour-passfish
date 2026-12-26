@@ -22,7 +22,9 @@ namespace {
 using namespace Sailfish::Secrets;
 
 int failed(const char *operation,const Result &result) {
-    std::fprintf(stderr,"FAIL native probe %s (error %d)\n",operation,int(result.errorCode()));
+    // Only dummy probe operations reach this function, never Proton data.
+    const QByteArray message=result.errorMessage().left(256).toUtf8();
+    std::fprintf(stderr,"FAIL native probe %s (error %d): %s\n",operation,int(result.errorCode()),message.constData());
     return 1;
 }
 
@@ -46,7 +48,8 @@ int secureProbeMain(int argc,char *argv[],const char *action,bool collection) {
     SecretManager manager;
     // A fixed test-only name. No arbitrary read/write interface and no production
     // key or session material is accepted, generated or returned by this command.
-    const QString collectionName=QStringLiteral("harbour-passfish-native-storage-probe-v2");
+    // The native SQLCipher plugin requires 1–31 ASCII alphanumeric characters.
+    const QString collectionName=QStringLiteral("PassfishNativeProbeV2");
     const QString encryptedPlugin=SecretManager::DefaultEncryptedStoragePluginName;
     const Secret::Identifier id=collection
         ? Secret::Identifier(QStringLiteral("probe"),collectionName,encryptedPlugin)

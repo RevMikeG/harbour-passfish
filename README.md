@@ -325,3 +325,8 @@ removes only that fixed disposable collection:
     harbour-passfish --native-collection-probe-delete
 
 No actual Proton session or encryption key is migrated by this release.
+
+0.7.3-4 corrects the test collection name to `PassfishNativeProbeV2` (SQLCipher
+accepts at most 31 ASCII alphanumeric characters) and prints the native error
+message for disposable probe operations. The earlier rejected name did not
+identify a valid collection. Probe commands and encryption policy are unchanged.
