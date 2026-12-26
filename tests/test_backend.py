@@ -303,6 +303,57 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(b.operation({"kind":"generate","fields":phrase})[:3],["password","generate","passphrase"])
         self.assertEqual(b.generated_value(b"one-two-three-four-five\n",phrase),{"value":"one-two-three-four-five"})
 
+    def test_create_alias_allowlist(self):
+        req={"kind":"create-alias","share":"s","fields":{"prefix":"test-shop"}}
+        self.assertEqual(b.operation(req),["item","alias","create","--share-id","s","--prefix","test-shop","--output","json"])
+        for prefix in ("", "-x", "x-", "x@y", "x y", "x\ny", "A", "x"*33, "--help"):
+            with self.assertRaises(ValueError): b.operation(dict(req,fields={"prefix":prefix}))
+        for fields in ({"prefix":"x","mailbox":"other"},{"prefix":"x","suffix":"example.invalid"}):
+            with self.assertRaises(ValueError): b.operation(dict(req,fields=fields))
+        for kind in ("disable-alias","delete-alias","reverse-alias"):
+            with self.assertRaises(ValueError): b.operation({"kind":kind,"share":"s","item":"i"})
+
+    def test_alias_detail_uses_authoritative_address_only(self):
+        for content in ("Alias",{"Alias":{}},{"Alias":None}):
+            root={"item":{"id":"i","share_id":"s","alias_email":"dummy@example.invalid",
+                          "content":{"title":"Dummy alias","note":"DUMMY_SECRET","extra_fields":["DUMMY_SECRET"],"content":content}}}
+            result=b.sanitize("detail",root)["item"]["content"]
+            self.assertTrue(result["is_alias"])
+            self.assertEqual(result["alias_email"],"dummy@example.invalid")
+            self.assertNotIn("DUMMY_SECRET",repr(result))
+            self.assertFalse(result["is_login"])
+            del root["item"]["alias_email"]
+            result=b.sanitize("detail",root)["item"]["content"]
+            self.assertTrue(result["is_alias"])
+            self.assertNotIn("alias_email",result)
+        root={"item":{"id":"i","share_id":"s","alias_email":"dummy@example.invalid",
+                      "content":{"title":"Dummy","content":{"Login":{"password":"DUMMY"}}}}}
+        self.assertNotIn("alias_email",b.sanitize("detail",root)["item"]["content"])
+
+    def test_alias_create_is_gated_and_returns_sanitized_address(self):
+        req={"kind":"create-alias","share":"s","fields":{"prefix":"dummy"}}
+        raw=json.dumps({"id":"i","alias":"dummy@example.invalid","extra":"DUMMY_SECRET"}).encode()
+        with patch.object(b,"secure_directory"), patch.object(b,"GATE",b.AccessGate()), \
+             patch.object(b,"cli_call",return_value=b.subprocess.CompletedProcess([],0,raw,b"")) as cli, \
+             patch.object(b,"respond") as reply:
+            b.standard(None,req)
+            cli.assert_not_called()
+            b.GATE.open()
+            b.standard(None,req)
+            cli.assert_called_once_with(b.operation(req))
+            self.assertEqual(reply.call_args.args[1],{"ok":True,"data":{"alias":"dummy@example.invalid"}})
+
+    def test_unknown_alias_output_is_not_retried(self):
+        req={"kind":"create-alias","share":"s","fields":{"prefix":"dummy"}}
+        for raw in (b"not json",b'{"id":"i","alias":"bad address"}',b'{"id":"i"}'):
+            with patch.object(b,"secure_directory"), patch.object(b,"GATE",b.AccessGate()), \
+                 patch.object(b,"cli_call",return_value=b.subprocess.CompletedProcess([],0,raw,b"")) as cli, \
+                 patch.object(b,"respond") as reply:
+                b.GATE.open()
+                b.standard(None,req)
+                self.assertEqual(cli.call_count,1)
+                self.assertEqual(reply.call_args.args[1],{"ok":True,"data":{}})
+
     def test_graphical_pty_flow(self):
         if not hasattr(os, "fork"):
             self.skipTest("Unix PTY required")

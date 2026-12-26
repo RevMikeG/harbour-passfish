@@ -46,7 +46,7 @@ Page {
             id: content
             width: parent.width
             spacing: Theme.paddingMedium
-            PageHeader { title: passBackend.detail.isNote ? "Secure note" : (passBackend.detail.isLogin ? "Login details" : "Item details") }
+            PageHeader { title: passBackend.detail.isAlias ? "Email alias" : (passBackend.detail.isNote ? "Secure note" : (passBackend.detail.isLogin ? "Login details" : "Item details")) }
             Column {
                 width: parent.width
                 visible: page.editing
@@ -76,6 +76,7 @@ Page {
                     {title:"Title", value:passBackend.detail.title || ""},
                     {title:"Username", value:passBackend.detail.username || ""},
                     {title:"Email", value:passBackend.detail.email || ""},
+                    {title:"Alias address", value:passBackend.detail.aliasEmail || ""},
                     {title:"Website", value:passBackend.detail.urls || ""}
                 ]
                 delegate: Column {
@@ -85,6 +86,35 @@ Page {
                     Label { text: modelData.title; color: Theme.secondaryHighlightColor; font.pixelSize: Theme.fontSizeSmall }
                     Label { width: parent.width; text: modelData.value; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
                 }
+            }
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: passBackend.detail.isAlias===true && !!passBackend.detail.aliasEmail
+                enabled: !passBackend.busy
+                text: "Copy alias"
+                onClicked: passBackend.copyField("alias")
+            }
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: passBackend.detail.isAlias===true && !!passBackend.detail.aliasEmail
+                enabled: !passBackend.busy
+                text: "Use in new login"
+                onClicked: if(passBackend.useAliasForLogin()) pageStack.pop()
+            }
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: passBackend.detail.isAlias===true
+                enabled: !passBackend.busy
+                text: "Open SimpleLogin"
+                onClicked: passBackend.openSimpleLogin()
+            }
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width-2*Theme.horizontalPageMargin
+                visible: passBackend.detail.isAlias===true && !passBackend.detail.aliasEmail
+                text: "Alias address unavailable. Check the official Proton client."
+                wrapMode: Text.Wrap
+                color: Theme.secondaryColor
             }
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -169,7 +199,7 @@ Page {
             Label {
                 x: Theme.horizontalPageMargin
                 width: parent.width-2*Theme.horizontalPageMargin
-                text: passBackend.message || (passBackend.detail.title && !passBackend.detail.isLogin && !passBackend.detail.isNote ? "This item type is not supported in this preview." : "")
+                text: passBackend.message || (passBackend.detail.title && !passBackend.detail.isLogin && !passBackend.detail.isNote && !passBackend.detail.isAlias ? "This item type is not supported in this preview." : "")
                 visible: text.length>0
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap

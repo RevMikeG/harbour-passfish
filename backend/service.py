@@ -86,7 +86,7 @@ def identifier(value):
         raise ValueError("Bad identifier")
     return value
 
-MUTATIONS = frozenset(("create-login", "create-note", "edit-login", "trash-login"))
+MUTATIONS = frozenset(("create-login", "create-note", "create-alias", "edit-login", "trash-login"))
 EDIT_FIELDS = ("title", "username", "email")
 
 def field_text(value, maximum, required=False):
@@ -174,6 +174,24 @@ def totp_value(uri, now=None):
     code = (int.from_bytes(mac[offset:offset+4],"big") & 0x7fffffff) % (10**digits)
     return {"code":str(code).zfill(digits), "expires_ms":(counter+1)*period*1000}
 
+def alias_prefix(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?", value):
+        raise ValueError("Invalid alias prefix")
+    return value
+
+def alias_address(value):
+    if (not isinstance(value, str) or not value.isascii() or len(value) > 254
+            or not re.fullmatch(r"[^\s@<>]+@[^\s@<>]+", value)
+            or any(ord(c) < 33 or ord(c) == 127 for c in value)):
+        raise ValueError("Invalid alias address")
+    return value
+
+def created_alias(raw):
+    # CLI 2.8.2 returns {"id": "...", "alias": "..."}. Never send raw output.
+    result = json.loads(raw)
+    identifier(result["id"])
+    return {"alias": alias_address(result["alias"])}
+
 def operation(req):
     kind = req.get("kind")
     if kind == "vaults" and set(req) == {"kind"}:
@@ -185,6 +203,12 @@ def operation(req):
     if kind == "create-login" and set(req) == {"kind", "share", "fields"}:
         login_template(req["fields"])
         return ["item", "create", "login", "--share-id", identifier(req["share"]), "--from-template", "-"]
+    if kind == "create-alias" and set(req) == {"kind","share","fields"}:
+        fields = req["fields"]
+        if not isinstance(fields, dict) or set(fields) != {"prefix"}:
+            raise ValueError("Invalid alias options")
+        return ["item","alias","create","--share-id",identifier(req["share"]),
+                "--prefix",alias_prefix(fields["prefix"]),"--output","json"]
     if kind == "create-note" and set(req) == {"kind", "share", "fields"}:
         note_template(req["fields"])
         return ["item", "create", "note", "--share-id", identifier(req["share"]), "--from-template", "-"]
@@ -217,12 +241,19 @@ def sanitize(kind, root):
         login = content.get("Login") if isinstance(content, dict) else None
         is_login = isinstance(login, dict)
         is_note = content == "Note" or (isinstance(content, dict) and "Note" in content)
+        is_alias = content == "Alias" or (isinstance(content, dict) and "Alias" in content)
         result = {"item":{"id":item["id"],"share_id":item["share_id"],
                           "content":{"title":outer.get("title",""),"content":{}}}}
         safe = result["item"]["content"]
         if kind == "detail":
             safe["is_login"] = is_login
             safe["is_note"] = is_note
+            safe["is_alias"] = is_alias
+            if is_alias:
+                try:
+                    safe["alias_email"] = alias_address(item.get("alias_email"))
+                except ValueError:
+                    pass
             safe["has_totp"] = is_login and bool(login.get("totp_uri"))
             if is_login:
                 safe["content"]["Login"] = subset(login, ("email","username","urls"))
@@ -361,16 +392,29 @@ def standard(conn, req):
         return
     if run.returncode:
         GATE.close()
-        respond(conn, {"ok": False, "error": safe_error(run.stderr + run.stdout)})
+        message = safe_error(run.stderr + run.stdout)
+        if kind == "create-alias":
+            message += " Check the vault before retrying; the alias may already exist."
+        respond(conn, {"ok": False, "error": message})
         return
     if kind == "lock":
         respond(conn, {"ok": True, "data": {}})
         return
     if kind in MUTATIONS:
         # A successful write is already committed; do not retry automatically or return CLI output.
-        if GATE.allowed():
-            GATE.open()
-        respond(conn, {"ok": True, "data": {}})
+        if not GATE.allowed():
+            # A write may have succeeded, but the local gate has expired.
+            respond(conn, {"ok": False, "error": "Write completed or may have completed. Unlock and refresh."})
+            return
+        GATE.open()
+        data = {}
+        if kind == "create-alias":
+            try:
+                if len(run.stdout) <= MAX_RESPONSE:
+                    data = created_alias(run.stdout)
+            except (ValueError, TypeError, KeyError, AttributeError):
+                pass
+        respond(conn, {"ok": True, "data": data})
         return
     if len(run.stdout) > MAX_RESPONSE:
         respond(conn, {"ok": False, "error": "CLI response too large."})

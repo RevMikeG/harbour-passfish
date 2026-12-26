@@ -1,4 +1,4 @@
-# Passfish 0.4.1 — private development preview
+# Passfish 0.5.0 — private development preview
 
 Unofficial native Sailfish OS client for Proton Pass using separately installed official Pass CLI.
 Not affiliated with Proton. GPL-3.0-or-later.
@@ -99,6 +99,34 @@ pasting; background suspension, abrupt process termination and clipboard history
 other applications may prevent clearing or retain copies. This is a convenience,
 not a guaranteed deletion or secure autofill mechanism.
 
+## Email aliases (0.5.0)
+
+Choose New email alias in a vault's pulley menu. Passfish uses Proton Pass CLI's
+alias create operation with a user-entered prefix (1–32 lowercase letters, digits
+and interior hyphens). The CLI chooses its first available domain suffix and
+forwarding mailbox; Passfish does not claim to select or change these. The prefix
+is a command-line argument and becomes part of the public email address, so do not
+include a secret. Alias creation is an immediate server-side action: cancelling
+or failing to save a separate login does not delete the alias.
+
+Copy the new alias or use it directly in a new login. An existing alias item
+also has Copy alias and Use in new login actions. In New login, use Create an
+email alias to create and fill the email field without losing the current draft.
+Return to the list or select Done to refresh after a standalone alias creation.
+Use Show aliases only to filter a vault. Addresses are read from the authoritative
+alias_email field of a full item view, never guessed from the title.
+
+This uses the existing Proton session. No SimpleLogin API key is stored or needed.
+Forwarding-mailbox management, custom domain selection, enable/disable, deletion
+and reverse alias operations remain in the official client. The Open SimpleLogin
+button opens its standard HTTPS dashboard, without passing session data. If
+desired, existing SimpleLogin aliases can be synced in Proton Pass's web settings
+under Aliases; Proton states that enabling this sync cannot be undone. Passfish
+does not enable it or change account settings.
+
+After a failed or uncertain alias creation, unlock and check the vault before
+retrying. Never automatically retry a creation request.
+
 ## Security boundaries and remaining work
 
 The service only listens on a local Unix socket in a mode-0700 user runtime directory with a
@@ -127,3 +155,5 @@ relaunch without an open terminal, dummy password reveal/timeout, and session lo
 For 0.3.0 device testing, use a disposable entry: create, reveal, rename, verify password unchanged, trash, and confirm it can be restored in another Proton Pass client.
 
 For 0.4.0 device testing, use a disposable login and note: generate a random password and passphrase; create and reveal the note; verify a primary TOTP code against another client at rollover; verify clipboard paste, clearing and preservation of unrelated replacement text; verify session lock.
+
+For 0.5.0 device testing: open an existing alias, copy it, start a login from it, create a disposable alias directly, create one from a new login draft, confirm the aliases in the official client, and verify forwarding using a harmless test email.

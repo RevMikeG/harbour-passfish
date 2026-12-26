@@ -33,6 +33,7 @@ class PassBackend : public QObject {
     Q_PROPERTY(QVariantMap detail READ detail NOTIFY changed)
     Q_PROPERTY(QString password READ password NOTIFY changed)
     Q_PROPERTY(QString note READ note NOTIFY changed)
+    Q_PROPERTY(QString recentAlias READ recentAlias NOTIFY changed)
     Q_PROPERTY(bool noteVisible READ noteVisible NOTIFY changed)
     Q_PROPERTY(QString totp READ totp NOTIFY changed)
     Q_PROPERTY(bool totpVisible READ totpVisible NOTIFY changed)
@@ -78,6 +79,7 @@ public:
     QVariantMap detail() const { return dd; }
     QString password() const { return pw; }
     QString note() const { return noteText; }
+    QString recentAlias() const { return lastAlias; }
     bool noteVisible() const { return showingNote; }
     QString totp() const { return totpRemaining()>0 ? code : QString(); }
     bool totpVisible() const { return showTotp; }
@@ -128,20 +130,21 @@ public:
         if(auth || writing()) return;
         refreshPending=false;
         cancel();
-        vv.clear(); ii.clear(); dd.clear(); hidePassword(); hideNote(); hideTotp();
+        lastAlias.clear(); vv.clear(); ii.clear(); dd.clear(); hidePassword(); hideNote(); hideTotp();
         selectedShare.clear(); selectedItem.clear();
         run("vaults");
     }
     Q_INVOKABLE void loadItems(const QString &share) {
         if (writing() || !contains(vv,"shareId",share)) return;
         cancel();
+        if(selectedShare!=share) lastAlias.clear();
         ii.clear(); dd.clear(); hidePassword(); hideNote(); hideTotp();
         selectedShare=share; selectedItem.clear();
         run("items");
     }
     Q_INVOKABLE void loadDetail(const QString &id) {
         if (writing() || !contains(ii,"id",id) || selectedShare.isEmpty()) return;
-        cancel(); dd.clear(); hidePassword(); hideNote(); hideTotp(); selectedItem=id;
+        cancel(); lastAlias.clear(); dd.clear(); hidePassword(); hideNote(); hideTotp(); selectedItem=id;
         run("detail");
     }
     Q_INVOKABLE void createLogin(const QString &title, const QString &username,
@@ -153,6 +156,25 @@ public:
         QJsonObject fields{{"title",title},{"username",username},{"email",email},
                            {"password",password},{"urls",QJsonArray::fromStringList(urls)}};
         run("create-login", fields);
+    }
+    Q_INVOKABLE void createAlias(const QString &prefix) {
+        if(busy() || !vaultSelected() || prefix.isEmpty()) return;
+        lastAlias.clear();
+        run("create-alias",QJsonObject{{"prefix",prefix}});
+    }
+    Q_INVOKABLE void clearRecentAlias() {
+        lastAlias.clear(); emit changed();
+    }
+    Q_INVOKABLE bool useAliasForLogin() {
+        const QString address=dd.value("aliasEmail").toString();
+        if(busy() || !vaultSelected() || !dd.value("isAlias").toBool() || address.isEmpty() ||
+           QGuiApplication::applicationState()!=Qt::ApplicationActive) return false;
+        emit aliasForLogin(selectedShare,address);
+        return true;
+    }
+    Q_INVOKABLE void openSimpleLogin() {
+        if(QGuiApplication::applicationState()==Qt::ApplicationActive)
+            QDesktopServices::openUrl(QUrl("https://app.simplelogin.io/dashboard/"));
     }
     Q_INVOKABLE void createNote(const QString &title,const QString &body) {
         if(busy() || !vaultSelected() || title.trimmed().isEmpty()) return;
@@ -201,6 +223,8 @@ public:
         int duration=30000;
         if(field=="password") value=pw;
         else if(field=="username" || field=="email") value=dd.value(field).toString();
+        else if(field=="alias" && dd.value("isAlias").toBool()) value=dd.value("aliasEmail").toString();
+        else if(field=="new-alias") value=lastAlias;
         else if(field=="totp") { value=totp(); duration=int(qMin(qint64(30000),totpDeadline-QDateTime::currentMSecsSinceEpoch())); }
         if(value.isEmpty() || duration<=0) return;
         clearClipboard();
@@ -232,7 +256,7 @@ public:
     Q_INVOKABLE void suspend() {
         // Do not cancel an explicit lock just because the app loses focus.
         if(!active || (task!="lock" && !writing())) cancel();
-        hidePassword(); hideNote(); hideTotp(); dd.clear(); ii.clear(); vv.clear();
+        hidePassword(); hideNote(); hideTotp(); lastAlias.clear(); dd.clear(); ii.clear(); vv.clear();
         selectedShare.clear(); selectedItem.clear();
         msg="For privacy, refresh the vault list when you return."; emit changed();
     }
@@ -249,11 +273,13 @@ signals:
     void changed();
     void mutationSucceeded(const QString &kind);
     void passwordGenerated(const QString &value);
+    void aliasCreated(const QString &address);
+    void aliasForLogin(const QString &shareId,const QString &address);
 
 private:
     QVariantList vv,ii;
     QVariantMap dd;
-    QString pw,msg,selectedShare,selectedItem,task,noteText,code,copied;
+    QString pw,msg,selectedShare,selectedItem,task,noteText,code,copied,lastAlias;
     bool showingNote=false,showTotp=false;
     qint64 totpDeadline=0,clipboardDeadline=0;
     QLocalSocket *active=nullptr;
@@ -266,7 +292,7 @@ private:
     bool refreshPending=true;
 
     static bool isMutation(const QString &kind) {
-        return kind=="create-login" || kind=="create-note" || kind=="edit-login" || kind=="trash-login";
+        return kind=="create-login" || kind=="create-note" || kind=="create-alias" || kind=="edit-login" || kind=="trash-login";
     }
     static QString socketPath() {
         return QString("/run/user/%1/passfish/backend.sock").arg(static_cast<unsigned long>(getuid()));
@@ -379,7 +405,7 @@ private:
         QJsonObject req{{"kind",kind}};
         if(kind=="items" || kind=="detail" || kind=="reveal" || kind=="reveal-note" || kind=="totp" || isMutation(kind)) req.insert("share",selectedShare);
         if(kind=="detail" || kind=="reveal" || kind=="reveal-note" || kind=="totp" || kind=="edit-login" || kind=="trash-login") req.insert("item",selectedItem);
-        if(kind=="create-login" || kind=="create-note" || kind=="edit-login" || kind=="generate") req.insert("fields",fields);
+        if(kind=="create-login" || kind=="create-note" || kind=="create-alias" || kind=="edit-login" || kind=="generate") req.insert("fields",fields);
         QByteArray request=QJsonDocument(req).toJson(QJsonDocument::Compact)+"\n";
         if(request.size()>32768){ request.fill(0); msg="Login data is too large."; emit changed(); return; }
         QLocalSocket *p=new QLocalSocket(this);
@@ -412,8 +438,22 @@ private:
                 idle.stop(); clearClipboard(); suspend(); msg=envelope.value("error").toString("Backend request failed."); emit changed(); return;
             }
             if(kind=="lock"){ msg="Session locked. Select Unlock session to continue."; emit changed(); return; }
+            if(kind=="create-alias"){
+                // Keep the current form (including any unsaved login) intact.
+                // Refresh the item list only when leaving the alias/login form.
+                const QString address=envelope.value("data").toObject().value("alias").toString();
+                if(vaultSelected() && QGuiApplication::applicationState()==Qt::ApplicationActive)
+                    lastAlias=address;
+                msg=address.isEmpty() ? "Alias request completed; refresh the vault before retrying." : "Alias created. It is saved separately in this vault.";
+                idle.start(300000);
+                emit changed();
+                if(!lastAlias.isEmpty()) emit aliasCreated(lastAlias);
+                emit mutationSucceeded(kind);
+                return;
+            }
             if(isMutation(kind)){
                 const QString share=selectedShare;
+                lastAlias.clear();
                 dd.clear(); ii.clear(); selectedItem.clear(); hidePassword(); hideNote(); hideTotp();
                 msg=kind=="trash-login" ? "Login moved to trash." : (kind=="create-note" ? "Note saved." : "Login saved.");
                 emit changed();
@@ -454,6 +494,7 @@ private:
                     dd={{"title",outer.value("title").toString()},{"username",login.value("username").toString()},
                         {"email",login.value("email").toString()},{"urls",urls.join("\n")},
                         {"isLogin",outer.value("is_login").toBool()},{"isNote",outer.value("is_note").toBool()},
+                        {"isAlias",outer.value("is_alias").toBool()},{"aliasEmail",outer.value("alias_email").toString()},
                         {"hasTotp",outer.value("has_totp").toBool()}};
                 } else if(kind=="reveal"){
                     pw=login.value("password").toString();

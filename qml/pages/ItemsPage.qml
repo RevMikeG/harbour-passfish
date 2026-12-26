@@ -7,13 +7,41 @@ Page {
     property string query: ""
     property bool creating: false
     property bool creatingNote: false
-    function clearCreate() { creating=false; creatingNote=false }
+    property bool creatingAlias: false
+    property bool aliasesOnly: false
+    property bool aliasDirty: false
+    property string prefillEmail: ""
+    function validPrefix(value) {
+        return /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/.test(value.trim().toLowerCase())
+    }
+    function clearCreate() {
+        creating=false; creatingNote=false; creatingAlias=false; prefillEmail=""
+    }
+    function finishForm() {
+        clearCreate()
+        passBackend.clearRecentAlias()
+        if(aliasDirty && passBackend.vaultSelected && !passBackend.busy) {
+            aliasDirty=false
+            passBackend.loadItems(share)
+        }
+    }
+    function startLogin(address) {
+        clearSearch()
+        aliasesOnly=false
+        creatingAlias=false
+        prefillEmail=address
+        creating=true
+    }
     function clearSearch() {
         searchField.text=""
         searchDelay.stop()
         query=""
     }
-    onStatusChanged: if(status===PageStatus.Deactivating) clearCreate()
+    onStatusChanged: {
+        if(status===PageStatus.Deactivating) clearCreate()
+        if(status===PageStatus.Active && prefillEmail.length>0 && !creating)
+            startLogin(prefillEmail)
+    }
     Connections {
         target: Qt.application
         onStateChanged: if(Qt.application.state!==Qt.ApplicationActive) {
@@ -27,10 +55,15 @@ Page {
             page.clearCreate()
             page.clearSearch()
         }
-        onMutationSucceeded: if(kind==="create-login" || kind==="create-note") page.clearCreate()
+        onMutationSucceeded: {
+            if(kind==="create-alias") page.aliasDirty=true
+            if(kind==="create-login" || kind==="create-note") { page.aliasDirty=false; page.clearCreate() }
+        }
+        onAliasForLogin: if(shareId===page.share) page.prefillEmail=address
     }
     property var filtered: passBackend.items.filter(function(i) {
-        return (i.title + " " + i.type).toLowerCase().indexOf(query.toLowerCase()) >= 0
+        return (!page.aliasesOnly || String(i.type).toLowerCase()==="alias") &&
+               (i.title + " " + i.type).toLowerCase().indexOf(query.toLowerCase()) >= 0
     })
     // The search editor must outlive result-model resets. A ListView header
     // can be rebuilt as its model changes, which interrupts keyboard input.
@@ -48,7 +81,7 @@ Page {
         SearchField {
             id: searchField
             width: parent.width
-            visible: !page.creating && !page.creatingNote
+            visible: !page.creating && !page.creatingNote && !page.creatingAlias
             placeholderText: "Search items"
             inputMethodHints: Qt.ImhNoPredictiveText
             onTextChanged: searchDelay.restart()
@@ -68,19 +101,44 @@ Page {
                 spacing: Theme.paddingSmall
                 Connections {
                     target: page
-                    onCreatingChanged: if(!page.creating) {
-                        newTitle.text=""; newUsername.text=""; newEmail.text="";
-                        newPassword.text=""; newWebsite.text=""
+                    onCreatingChanged: {
+                        if(!page.creating) {
+                            newTitle.text=""; newUsername.text=""; newEmail.text="";
+                            newPassword.text=""; newWebsite.text=""; loginAliasPrefix.text=""
+                            aliasForNewLogin.checked=false
+                        } else newEmail.text=page.prefillEmail
                     }
                 }
                 Connections {
                     target: passBackend
                     onPasswordGenerated: if(page.creating && page.status===PageStatus.Active && Qt.application.state===Qt.ApplicationActive) newPassword.text=value
+                    onAliasCreated: if(page.creating && page.status===PageStatus.Active && Qt.application.state===Qt.ApplicationActive) {
+                        newEmail.text=address
+                        loginAliasPrefix.text=""
+                        aliasForNewLogin.checked=false
+                    }
                 }
                 SectionHeader { text: "New login" }
                 TextField { id: newTitle; width: parent.width; label: "Title"; placeholderText: label; inputMethodHints: Qt.ImhNoPredictiveText }
                 TextField { id: newUsername; width: parent.width; label: "Username"; placeholderText: label; inputMethodHints: Qt.ImhNoPredictiveText }
-                TextField { id: newEmail; width: parent.width; label: "Email"; placeholderText: label; inputMethodHints: Qt.ImhEmailCharactersOnly | Qt.ImhNoPredictiveText }
+                TextField { id: newEmail; width: parent.width; label: "Email"; placeholderText: label; text: page.prefillEmail; inputMethodHints: Qt.ImhEmailCharactersOnly | Qt.ImhNoPredictiveText }
+                TextSwitch { id: aliasForNewLogin; text: "Create an email alias"; checked: false; enabled: !passBackend.busy && !page.aliasDirty }
+                Column {
+                    width: parent.width
+                    visible: aliasForNewLogin.checked
+                    TextField { id: loginAliasPrefix; width: parent.width; label: "Alias prefix"; placeholderText: "e.g. shopping"; inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhPreferLowercase }
+                    Label {
+                        x: Theme.horizontalPageMargin; width: parent.width-2*Theme.horizontalPageMargin
+                        text: "Proton chooses the domain and forwarding mailbox. The alias is saved immediately as a separate item. Use a public prefix, not a secret."
+                        wrapMode: Text.Wrap; color: Theme.secondaryColor
+                    }
+                    Button {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: "Create and use alias"
+                        enabled: !passBackend.busy && !page.aliasDirty && page.validPrefix(loginAliasPrefix.text)
+                        onClicked: passBackend.createAlias(loginAliasPrefix.text.trim().toLowerCase())
+                    }
+                }
                 TextField { id: newPassword; width: parent.width; label: "Password"; placeholderText: label; echoMode: TextInput.Password; inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText }
                 TextSwitch { id: phrase; text: "Generate a passphrase"; checked: false }
                 Slider {
@@ -113,7 +171,7 @@ Page {
                         if(passBackend.writing) page.clearCreate()
                     }
                 }
-                Button { anchors.horizontalCenter: parent.horizontalCenter; text: "Cancel"; onClicked: page.clearCreate() }
+                Button { anchors.horizontalCenter: parent.horizontalCenter; text: "Cancel"; enabled: !passBackend.busy; onClicked: page.finishForm() }
             }
             Column {
                 width: parent.width
@@ -138,7 +196,55 @@ Page {
                         if(passBackend.writing) page.clearCreate()
                     }
                 }
-                Button { anchors.horizontalCenter: parent.horizontalCenter; text: "Cancel"; onClicked: page.clearCreate() }
+                Button { anchors.horizontalCenter: parent.horizontalCenter; text: "Cancel"; enabled: !passBackend.busy; onClicked: page.finishForm() }
+            }
+            Column {
+                width: parent.width
+                visible: page.creatingAlias && passBackend.vaultSelected
+                spacing: Theme.paddingSmall
+                Connections {
+                    target: page
+                    onCreatingAliasChanged: if(!page.creatingAlias) aliasPrefix.text=""
+                }
+                SectionHeader { text: "New email alias" }
+                TextField { id: aliasPrefix; width: parent.width; label: "Alias prefix"; placeholderText: "e.g. shopping"; inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhPreferLowercase; enabled: !passBackend.busy && !page.aliasDirty }
+                Label {
+                    x: Theme.horizontalPageMargin; width: parent.width-2*Theme.horizontalPageMargin
+                    text: "Use 1–32 letters, numbers or hyphens, starting and ending with a letter or number. Proton chooses the domain and forwarding mailbox."
+                    wrapMode: Text.Wrap; color: Theme.secondaryColor
+                }
+                Button {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: "Create alias"
+                    enabled: !passBackend.busy && !page.aliasDirty && page.validPrefix(aliasPrefix.text)
+                    onClicked: passBackend.createAlias(aliasPrefix.text.trim().toLowerCase())
+                }
+                Label {
+                    x: Theme.horizontalPageMargin; width: parent.width-2*Theme.horizontalPageMargin
+                    visible: passBackend.recentAlias.length>0
+                    text: passBackend.recentAlias
+                    textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere
+                }
+                Button {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    visible: passBackend.recentAlias.length>0
+                    enabled: !passBackend.busy
+                    text: "Copy alias"
+                    onClicked: passBackend.copyField("new-alias")
+                }
+                Button {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    visible: passBackend.recentAlias.length>0
+                    enabled: !passBackend.busy
+                    text: "Use in new login"
+                    onClicked: page.startLogin(passBackend.recentAlias)
+                }
+                Button {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    enabled: !passBackend.busy
+                    text: page.aliasDirty ? "Done" : "Cancel"
+                    onClicked: page.finishForm()
+                }
             }
             Label {
                 x: Theme.horizontalPageMargin
@@ -152,7 +258,7 @@ Page {
         }
         delegate: ListItem {
             contentHeight: Theme.itemSizeMedium
-            enabled: !passBackend.busy && !page.creating && !page.creatingNote
+            enabled: !passBackend.busy && !page.creating && !page.creatingNote && !page.creatingAlias
             property string itemKind: String(modelData.type).toLowerCase()
             Image {
                 id: itemIcon
@@ -186,9 +292,11 @@ Page {
             }
         }
         PullDownMenu {
-            MenuItem { text: "New secure note"; enabled: !passBackend.busy && passBackend.vaultSelected && !page.creating && !page.creatingNote; onClicked: page.creatingNote=true }
-            MenuItem { text: "New login"; enabled: !passBackend.busy && passBackend.vaultSelected && !page.creating && !page.creatingNote; onClicked: page.creating=true }
-            MenuItem { text: "Refresh"; enabled: !passBackend.busy; onClicked: passBackend.loadItems(page.share) }
+            MenuItem { text: "New email alias"; enabled: !passBackend.busy && passBackend.vaultSelected && !page.creating && !page.creatingNote && !page.creatingAlias; onClicked: { page.aliasDirty=false; passBackend.clearRecentAlias(); page.creatingAlias=true } }
+            MenuItem { text: "New secure note"; enabled: !passBackend.busy && passBackend.vaultSelected && !page.creating && !page.creatingNote && !page.creatingAlias; onClicked: page.creatingNote=true }
+            MenuItem { text: "New login"; enabled: !passBackend.busy && passBackend.vaultSelected && !page.creating && !page.creatingNote && !page.creatingAlias; onClicked: page.startLogin("") }
+            MenuItem { text: page.aliasesOnly ? "Show all items" : "Show aliases only"; enabled: !passBackend.busy && !page.creating && !page.creatingNote && !page.creatingAlias; onClicked: page.aliasesOnly=!page.aliasesOnly }
+            MenuItem { text: "Refresh"; enabled: !passBackend.busy && !page.creating && !page.creatingNote && !page.creatingAlias; onClicked: { page.aliasDirty=false; passBackend.loadItems(page.share) } }
         }
         VerticalScrollDecorator {}
     }
