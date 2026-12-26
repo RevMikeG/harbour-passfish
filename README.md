@@ -1,4 +1,4 @@
-# Passfish 0.2.1 — private development preview
+# Passfish 0.2.2 — private development preview
 
 Unofficial native Sailfish OS client for Proton Pass using separately installed official Pass CLI.
 Not affiliated with Proton. GPL-3.0-or-later.
@@ -29,7 +29,7 @@ Install the resulting RPM on the Jolla. As the normal (non-root) user:
 
 Complete the official browser sign-in (do not share the URL). If required, type the extra
 password only into the official interactive prompt. The CLI runs in the service's own PTY.
-Then, optionally:
+The graphical app also has Sign in, Unlock session, Set session lock and Sign out in the pulley menu. Browser sign-in preserves the active authentication connection while Passfish is in the background. The terminal commands remain available for recovery. Then, optionally:
     harbour-passfish --service-create-lock
 
 Unlock and logout through the same service:
@@ -54,13 +54,13 @@ This is NOT a security-audited password manager. Same-user executable checks are
 depth, not a complete boundary against compromised processes of the same UID. The development
 CLI binary is user-installed. Sailjail remains disabled for this preview; Qt and the CLI's
 process memory cannot be guaranteed zeroised. No credentials or session files belong in Git.
-Graphical login, automatic backend start, sandboxing, secure persistent storage, and keyboard
-integration are future work. Only test with disposable login entries for now.
+Automatic backend start, production sandboxing, secure persistent storage, and keyboard
+integration are future work. Graphical login uses the official CLI's PTY; only a validated Proton account URL and known prompts are exposed. Unknown prompt text is never displayed; use the terminal command if the graphical flow cannot interpret a prompt. Only test with disposable login entries for now.
 
 ## Test
 
     python3 tests/test_backend.py
 
-Tests check IPC operation allowlisting and response minimisation against synthetic fixtures.
+Tests check IPC operation allowlisting, response minimisation and native authentication event parsing against synthetic fixtures.
 Device tests must verify build/install, backend startup, browser login, vault access from launcher,
 relaunch without an open terminal, dummy password reveal/timeout, and session locking.

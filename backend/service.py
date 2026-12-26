@@ -7,6 +7,7 @@ import os
 import platform
 import pty
 import resource
+import re
 import select
 import signal
 import socket
@@ -16,6 +17,7 @@ import subprocess
 import termios
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 UID = os.getuid()
 APP = "/usr/bin/harbour-passfish"
@@ -118,6 +120,7 @@ def respond(conn, value):
     conn.sendall(data)
 
 def standard(conn, req):
+    secure_directory(SESSION)
     args = operation(req)
     try:
         run = subprocess.run([str(CLI)] + args, env=environment(),
@@ -150,6 +153,7 @@ INTERACTIVE = {
 }
 
 def terminal(conn, args):
+    secure_directory(SESSION)
     # A genuine PTY handles the official CLI's browser flow and hidden prompts.
     # No login output is written to the service log or disk.
     pid, master = pty.fork()
@@ -204,6 +208,132 @@ def terminal(conn, args):
             except ChildProcessError:
                 pass
 
+GUI_ACTIONS = {"gui-" + k: v for k, v in INTERACTIVE.items()}
+PROMPTS = {
+    "gui-login": [(b"Enter Pass extra password:", "extra-password")],
+    "gui-unlock": [(b"Enter lock code:", "lock-code")],
+    "gui-create-lock": [(b"Re-enter lock code:", "confirm-lock-code"), (b"Enter lock code:", "lock-code")],
+}
+URL_RE = re.compile(rb"(?m)^https://[^\r\n ]+\r?\n")
+
+def approved_url(raw):
+    try:
+        value = raw.decode("ascii").strip()
+        url = urlsplit(value)
+        if (url.scheme == "https" and url.netloc == "account.proton.me" and
+                url.path == "/desktop/login" and url.query == "app=pass" and
+                url.fragment.startswith("payload=") and len(url.fragment) > 8 and
+                len(value) <= 8192 and all(33 <= ord(c) <= 126 for c in value)):
+            return value
+    except (ValueError, UnicodeError):
+        pass
+    return None
+
+def next_auth_event(buffer, kind):
+    # Return only known prompt types and a strictly validated official login URL.
+    # Never forward arbitrary command output to the graphical application.
+    matches = []
+    if kind == "gui-login":
+        m = URL_RE.search(buffer)
+        if m:
+            matches.append((m.start(), m.end(), "url", approved_url(m.group())))
+    for token, name in PROMPTS.get(kind, []):
+        pos = buffer.find(token)
+        if pos >= 0:
+            matches.append((pos, pos + len(token), "prompt", name))
+    if not matches:
+        return buffer[-16384:], None
+    _, end, typ, value = min(matches, key=lambda x: x[0])
+    if value is None:
+        return buffer[end:], None
+    return buffer[end:], {"event": typ, "value": value}
+
+def auth_input(req, awaiting):
+    if not awaiting or set(req) != {"kind", "value"} or req["kind"] != "input":
+        raise ValueError("Unexpected auth input")
+    value = req["value"]
+    if not isinstance(value, str) or not value or any(ord(c) < 32 or ord(c) == 127 for c in value):
+        raise ValueError("Invalid auth input")
+    data = value.encode("utf-8")
+    if len(data) > 1024:
+        raise ValueError("Oversize auth input")
+    return data + b"\n"
+
+def gui_terminal(conn, kind):
+    secure_directory(SESSION)
+    args = GUI_ACTIONS[kind]
+    pid, master = pty.fork()
+    if pid == 0:
+        try:
+            os.execve(str(CLI), [str(CLI)] + args, environment())
+        except OSError:
+            os._exit(127)
+    status = None
+    buffer = b""
+    awaiting = None
+    try:
+        # Ensure nothing typed through the graphical path is echoed by the PTY.
+        attrs = termios.tcgetattr(master)
+        attrs[3] &= ~termios.ECHO
+        termios.tcsetattr(master, termios.TCSANOW, attrs)
+        conn.settimeout(10)
+        deadline = time.monotonic() + 650
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([conn, master], [], [], 1)
+            if conn in ready:
+                # EOF or invalid request cancels the command.
+                req = request(conn)
+                data = auth_input(req, awaiting)
+                awaiting = None
+                while data:
+                    count = os.write(master, data)
+                    data = data[count:]
+            if master in ready:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError as exc:
+                    if exc.errno != errno.EIO:
+                        raise
+                    break
+                if not chunk:
+                    break
+                buffer += chunk
+                while True:
+                    old = buffer
+                    buffer, event = next_auth_event(buffer, kind)
+                    if event is not None:
+                        if event["event"] == "prompt":
+                            awaiting = event["value"]
+                        respond(conn, event)
+                    if buffer == old:
+                        break
+                    # Continue if a recognized or suppressed URL/prompt was consumed.
+                    if not buffer:
+                        break
+        for _ in range(20):
+            found, st = os.waitpid(pid, os.WNOHANG)
+            if found == pid:
+                status = st
+                break
+            time.sleep(0.05)
+        respond(conn, {"event": "done", "ok": status is not None and os.waitstatus_to_exitcode(status) == 0})
+    except (ValueError, OSError, UnicodeError):
+        pass
+    finally:
+        os.close(master)
+        if status is None:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            try:
+                os.waitpid(pid, 0)
+            except ChildProcessError:
+                pass
+
 def main():
     if UID == 0:
         raise RuntimeError("Must run as normal user")
@@ -243,7 +373,9 @@ def main():
                             respond(conn, {"ok": False, "error": "Unauthorized backend client."})
                             continue
                         req = request(conn)
-                        if req.get("kind") in INTERACTIVE and set(req) == {"kind"}:
+                        if req.get("kind") in GUI_ACTIONS and set(req) == {"kind"}:
+                            gui_terminal(conn, req["kind"])
+                        elif req.get("kind") in INTERACTIVE and set(req) == {"kind"}:
                             terminal(conn, INTERACTIVE[req["kind"]])
                         else:
                             standard(conn, req)

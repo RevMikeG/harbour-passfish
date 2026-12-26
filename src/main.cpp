@@ -3,6 +3,8 @@
 #include <QQuickView>
 #include <QQmlContext>
 #include <QLocalSocket>
+#include <QDesktopServices>
+#include <QUrl>
 #include <QByteArray>
 #include <QStringList>
 #include <unistd.h>
@@ -30,6 +32,10 @@ class PassBackend : public QObject {
     Q_PROPERTY(QString password READ password NOTIFY changed)
     Q_PROPERTY(QString message READ message NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
+    Q_PROPERTY(bool authBusy READ authBusy NOTIFY changed)
+    Q_PROPERTY(bool authCanOpen READ authCanOpen NOTIFY changed)
+    Q_PROPERTY(QString authPrompt READ authPrompt NOTIFY changed)
+    Q_PROPERTY(QString authMessage READ authMessage NOTIFY changed)
 public:
     explicit PassBackend(QObject *parent=nullptr) : QObject(parent) {
         expiry.setSingleShot(true);
@@ -40,9 +46,44 @@ public:
     QVariantMap detail() const { return dd; }
     QString password() const { return pw; }
     QString message() const { return msg; }
-    bool busy() const { return active != nullptr; }
+    bool busy() const { return active != nullptr || auth != nullptr; }
+    bool authBusy() const { return auth != nullptr; }
+    bool authCanOpen() const { return !authUrl.isEmpty(); }
+    QString authPrompt() const { return prompt; }
+    QString authMessage() const { return authMsg; }
+
+    Q_INVOKABLE void signIn() { startAuth("gui-login"); }
+    Q_INVOKABLE void unlock() { startAuth("gui-unlock"); }
+    Q_INVOKABLE void createLock() { startAuth("gui-create-lock"); }
+    Q_INVOKABLE void signOut() { startAuth("gui-logout"); }
+    Q_INVOKABLE void cancelAuth() {
+        closeAuth(); msg="Authentication cancelled."; emit changed();
+    }
+    Q_INVOKABLE void openProton() {
+        if(auth && approvedAuthUrl(authUrl)){
+            if(!QDesktopServices::openUrl(authUrl)) authMsg="Could not open browser. Try again.";
+            else authMsg="Complete authentication in your browser, then return to Passfish.";
+            emit changed();
+        }
+    }
+    Q_INVOKABLE void submitAuth(const QString &value) {
+        if(!auth || prompt.isEmpty() || value.isEmpty() || value.toUtf8().size()>1024 ||
+           QGuiApplication::applicationState()!=Qt::ApplicationActive) return;
+        for(const QChar ch : value) if(ch.unicode()<32 || ch.unicode()==127) return;
+        QJsonObject input{{"kind","input"},{"value",value}};
+        QByteArray bytes=QJsonDocument(input).toJson(QJsonDocument::Compact)+"\n";
+        auth->write(bytes);
+        bytes.fill(0); bytes.clear(); prompt.clear(); authMsg="Waiting for Proton Pass…"; emit changed();
+    }
+    void resume() {
+        if(!auth && refreshPending && QGuiApplication::applicationState()==Qt::ApplicationActive){
+            refreshPending=false; loadVaults();
+        }
+    }
 
     Q_INVOKABLE void loadVaults() {
+        if(auth) return;
+        refreshPending=false;
         cancel();
         vv.clear(); ii.clear(); dd.clear(); hidePassword();
         selectedShare.clear(); selectedItem.clear();
@@ -79,6 +120,7 @@ public:
         msg="For privacy, refresh the vault list when you return."; emit changed();
     }
     Q_INVOKABLE void lockSession() {
+        if(auth) return;
         suspend();
         run("lock");
     }
@@ -93,6 +135,94 @@ private:
     QLocalSocket *active=nullptr;
     QByteArray buffer;
     QTimer expiry;
+    QLocalSocket *auth=nullptr;
+    QByteArray authBuffer;
+    QUrl authUrl;
+    QString prompt,authMsg,authKind;
+    bool refreshPending=true;
+
+    static QString socketPath() {
+        return QString("/run/user/%1/passfish/backend.sock").arg(static_cast<unsigned long>(getuid()));
+    }
+    static bool approvedAuthUrl(const QUrl &url) {
+        return url.isValid() && url.scheme()=="https" && url.host()=="account.proton.me" &&
+               url.port(-1)==-1 && url.userInfo().isEmpty() && url.path()=="/desktop/login" &&
+               url.query()=="app=pass" && url.fragment().startsWith("payload=") && url.fragment().size()>8;
+    }
+    void closeAuth() {
+        authUrl.clear(); prompt.clear(); authMsg.clear();
+        authBuffer.fill(0); authBuffer.clear();
+        if(!auth) return;
+        QLocalSocket *p=auth; auth=nullptr;
+        disconnect(p,nullptr,this,nullptr); p->abort(); p->deleteLater();
+    }
+    void authFailed(const QString &message) {
+        closeAuth(); msg=message; emit changed();
+    }
+    void startAuth(const QString &kind) {
+        if(busy() || QGuiApplication::applicationState()!=Qt::ApplicationActive) return;
+        suspend();
+        refreshPending=false;
+        authKind=kind;
+        QLocalSocket *p=new QLocalSocket(this); auth=p;
+        authMsg="Connecting to Passfish backend…"; msg.clear(); emit changed();
+        connect(p,&QLocalSocket::connected,this,[this,p,kind](){
+            if(auth!=p) return;
+            const QJsonObject req{{"kind",kind}};
+            p->write(QJsonDocument(req).toJson(QJsonDocument::Compact)+"\n");
+            authMsg="Waiting for Proton Pass…"; emit changed();
+        });
+        connect(p,static_cast<void (QLocalSocket::*)(QLocalSocket::LocalSocketError)>(&QLocalSocket::error),this,
+                [this,p](QLocalSocket::LocalSocketError error){
+            if(auth==p && error!=QLocalSocket::PeerClosedError)
+                authFailed("Backend unavailable. Start passfish-backend.service in the terminal.");
+        });
+        connect(p,&QLocalSocket::disconnected,this,[this,p](){
+            if(auth==p) authFailed("Authentication ended unexpectedly. Try again or use the terminal recovery command.");
+        });
+        connect(p,&QLocalSocket::readyRead,this,[this,p,kind](){
+            if(auth!=p) return;
+            authBuffer.append(p->readAll());
+            if(authBuffer.size()>65536){ authFailed("Unexpected authentication response."); return; }
+            while(auth==p && authBuffer.contains('\n')){
+                const int end=authBuffer.indexOf('\n');
+                QByteArray line=authBuffer.left(end);
+                authBuffer.remove(0,end+1);
+                QJsonParseError err;
+                const QJsonDocument doc=QJsonDocument::fromJson(line,&err);
+                line.fill(0);
+                if(err.error!=QJsonParseError::NoError || !doc.isObject()){
+                    authFailed("Unexpected authentication response."); return;
+                }
+                const QJsonObject obj=doc.object();
+                const QString event=obj.value("event").toString();
+                if(event=="url" && kind=="gui-login"){
+                    const QUrl url=QUrl::fromEncoded(obj.value("value").toString().toUtf8(),QUrl::StrictMode);
+                    if(!approvedAuthUrl(url)){ authFailed("Unexpected sign-in URL."); return; }
+                    authUrl=url; authMsg="Open Proton sign-in to continue.";
+                } else if(event=="prompt"){
+                    const QString id=obj.value("value").toString();
+                    authUrl.clear();
+                    if(id=="extra-password" && kind=="gui-login") prompt="Proton Pass extra password";
+                    else if(id=="lock-code" && (kind=="gui-unlock" || kind=="gui-create-lock")) prompt="Session lock code";
+                    else if(id=="confirm-lock-code" && kind=="gui-create-lock") prompt="Confirm session lock code";
+                    else { authFailed("Unexpected authentication prompt."); return; }
+                    authMsg="Enter the requested code below.";
+                } else if(event=="done"){
+                    const bool ok=obj.value("ok").toBool();
+                    closeAuth();
+                    if(!ok){ msg="Authentication operation failed. Try again or use the terminal recovery command."; emit changed(); return; }
+                    if(kind=="gui-logout"){ msg="Signed out."; }
+                    else if(kind=="gui-create-lock"){ msg="Session lock created. Unlock to continue."; }
+                    else { msg="Authenticated."; refreshPending=true; }
+                    emit changed(); resume(); return;
+                } else { authFailed("Unexpected authentication response."); return; }
+                emit changed();
+            }
+        });
+        QTimer::singleShot(660000,p,[this,p](){ if(auth==p) authFailed("Authentication timed out."); });
+        p->connectToServer(socketPath());
+    }
 
     static bool contains(const QVariantList &list,const QString &key,const QString &val) {
         if(val.isEmpty()) return false;
@@ -184,7 +314,7 @@ private:
             msg=ok?QString():QString("Unexpected or unsupported item response."); emit changed();
         });
         QTimer::singleShot(30000,p,[this,p](){ if(active==p) fail(p,"Request timed out."); });
-        p->connectToServer(QString("/run/user/%1/passfish/backend.sock").arg(static_cast<unsigned long>(getuid())));
+        p->connectToServer(socketPath());
     }
 };
 
@@ -257,10 +387,11 @@ int main(int argc,char *argv[]) {
     QScopedPointer<QQuickView> view(SailfishApp::createView());
     PassBackend backend;
     QObject::connect(app.data(),&QGuiApplication::applicationStateChanged,&backend,
-                     [&backend](Qt::ApplicationState state){ if(state!=Qt::ApplicationActive) backend.suspend(); });
+                     [&backend](Qt::ApplicationState state){ if(state!=Qt::ApplicationActive) backend.suspend(); else backend.resume(); });
     view->rootContext()->setContextProperty("passBackend",&backend);
     view->setSource(SailfishApp::pathTo("qml/harbour-passfish.qml"));
     view->show();
+    QTimer::singleShot(250,&backend,[&backend](){ backend.resume(); });
     return app->exec();
 }
 #include "main.moc"
