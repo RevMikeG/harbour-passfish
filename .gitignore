@@ -1,0 +1,17 @@
+/build*/
+*.rpm
+*.o
+*.moc
+Makefile
+.qmake.stash
+/protonpass-test/
+/session/
+*.kdbx
+*.env
+.env*
+*.key
+*.pem
+*.p12
+*.pfx
+*.json
+!tests/*.json
