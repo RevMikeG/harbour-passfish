@@ -1,4 +1,4 @@
-# Passfish 0.2.3 — private development preview
+# Passfish 0.3.0 — private development preview
 
 Unofficial native Sailfish OS client for Proton Pass using separately installed official Pass CLI.
 Not affiliated with Proton. GPL-3.0-or-later.
@@ -49,6 +49,21 @@ Launch Passfish normally from the app launcher and Refresh. Quit and relaunch; i
 still work without the terminal open. A terminal session may be closed after sign-in.
 For testing, keep the service started; it does not auto-start on installation.
 
+## Login management (0.3.0)
+
+From a vault's pulley menu choose New login. Enter a title, username, email, password
+and optional website. New credentials are passed as a JSON template on stdin, never
+as command arguments or a temporary template file. On a login detail page, Edit login
+changes title, username and email only; those metadata values are passed as CLI
+arguments and may be visible to other processes, so do not enter secrets there.
+The official CLI 2.8.2 does not provide a documented stdin input for in-place field
+updates. Password, website, notes and other secret edits are deliberately disabled
+rather than expose them or replace the item and lose its history. Remove entries
+using Move to trash (with a remorse countdown). No permanent deletion is implemented;
+restore from trash using another Proton Pass client. All writes require the unlocked
+backend gate, and edit/trash verify the target is an active login. After a timeout or
+uncertain write outcome, refresh before attempting the operation again.
+
 ## Security boundaries and remaining work
 
 The service only listens on a local Unix socket in a mode-0700 user runtime directory with a
@@ -73,3 +88,5 @@ integration are future work. Graphical login uses the official CLI's PTY; only a
 Tests check IPC operation allowlisting, response minimisation and native authentication event parsing against synthetic fixtures.
 Device tests must verify build/install, backend startup, browser login, vault access from launcher,
 relaunch without an open terminal, dummy password reveal/timeout, and session locking.
+
+For 0.3.0 device testing, use a disposable entry: create, reveal, rename, verify password unchanged, trash, and confirm it can be restored in another Proton Pass client.

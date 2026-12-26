@@ -157,6 +157,73 @@ class BackendTests(unittest.TestCase):
                         proc.kill()
                         proc.join()
 
+    def test_mutation_allowlist(self):
+        fields={"title":"Dummy", "username":"dummy", "email":"demo@example.invalid",
+                "password":"DUMMY_SECRET", "urls":["https://example.invalid"]}
+        create={"kind":"create-login","share":"s","fields":fields}
+        self.assertEqual(b.operation(create), ["item","create","login","--share-id","s","--from-template","-"])
+        self.assertNotIn("DUMMY_SECRET", repr(b.operation(create)))
+        for fields in ({"password":"DUMMY"}, {"note":"DUMMY"}, {"urls":"DUMMY"}, {"title":""},
+                       {"email":"bad\ninput"}, {"--flag":"x"}):
+            with self.assertRaises(ValueError):
+                b.operation({"kind":"edit-login","share":"s","item":"i","fields":fields})
+        self.assertEqual(b.operation({"kind":"edit-login","share":"s","item":"i","fields":{"title":"new=title"}}),
+                         ["item","update","--share-id","s","--item-id","i","--field","title=new=title"])
+        self.assertEqual(b.operation({"kind":"trash-login","share":"s","item":"i"}),
+                         ["item","trash","--share-id","s","--item-id","i"])
+        for kind in ("delete", "item-delete", "untrash"):
+            with self.assertRaises(ValueError): b.operation({"kind":kind,"share":"s","item":"i"})
+
+    def test_create_only_sends_secret_over_stdin(self):
+        req={"kind":"create-login","share":"s","fields":{"title":"Dummy","username":"u","email":"e",
+             "password":"DUMMY_TEST_ONLY","urls":[]}}
+        with patch.object(b,"secure_directory"), patch.object(b,"GATE",b.AccessGate()), \
+             patch.object(b,"cli_call",return_value=b.subprocess.CompletedProcess([],0,b"DUMMY_OUTPUT",b"")) as cli, \
+             patch.object(b,"respond") as reply:
+            b.standard(None,req)
+            cli.assert_not_called()
+            b.GATE.open()
+            b.standard(None,req)
+            args,payload=cli.call_args.args
+            self.assertNotIn("DUMMY_TEST_ONLY",repr(args))
+            self.assertEqual(json.loads(payload)["password"],"DUMMY_TEST_ONLY")
+            self.assertEqual(reply.call_args.args[1],{"ok":True,"data":{}})
+
+    def test_edit_and_trash_require_matching_active_login(self):
+        item={"item":{"id":"i","share_id":"s","state":"Active","content":{"content":{"Login":{"password":"DUMMY"}}}}}
+        def result(root):
+            return b.subprocess.CompletedProcess([],0,json.dumps(root).encode(),b"")
+        for kind in ("edit-login","trash-login"):
+            req={"kind":kind,"share":"s","item":"i"}
+            if kind=="edit-login": req["fields"]={"title":"Changed"}
+            for bad in ({}, {"item":dict(item["item"],state="Trashed")}, {"item":dict(item["item"],id="wrong")},
+                        {"item":dict(item["item"],content={"content":{"Note":{}}})}):
+                with patch.object(b,"secure_directory"), patch.object(b,"GATE",b.AccessGate()), \
+                     patch.object(b,"cli_call",return_value=result(bad)) as cli, patch.object(b,"respond") as reply:
+                    b.GATE.open()
+                    b.standard(None,req)
+                    self.assertEqual(cli.call_count,1)
+                    self.assertFalse(reply.call_args.args[1]["ok"])
+            with patch.object(b,"secure_directory"), patch.object(b,"GATE",b.AccessGate()), \
+                 patch.object(b,"cli_call",side_effect=[result(item),b.subprocess.CompletedProcess([],0,b"Success",b"")]) as cli, \
+                 patch.object(b,"respond") as reply:
+                b.GATE.open()
+                b.standard(None,req)
+                self.assertEqual(cli.call_count,2)
+                self.assertEqual(cli.call_args.args[0],b.operation(req))
+                self.assertEqual(reply.call_args.args[1],{"ok":True,"data":{}})
+
+    def test_write_timeout_not_retried(self):
+        req={"kind":"create-login","share":"s","fields":{"title":"Dummy","username":"","email":"","password":"x","urls":[]}}
+        with patch.object(b,"secure_directory"), patch.object(b,"GATE",b.AccessGate()), \
+             patch.object(b,"cli_call",side_effect=b.subprocess.TimeoutExpired("fake",25)) as cli, \
+             patch.object(b,"respond") as reply:
+            b.GATE.open()
+            b.standard(None,req)
+            self.assertEqual(cli.call_count,1)
+            self.assertIn("outcome unknown",reply.call_args.args[1]["error"])
+            self.assertFalse(b.GATE.allowed())
+
     def test_graphical_pty_flow(self):
         if not hasattr(os, "fork"):
             self.skipTest("Unix PTY required")

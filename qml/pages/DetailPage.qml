@@ -2,15 +2,74 @@ import QtQuick 2.0
 import Sailfish.Silica 1.0
 Page {
     id: page
-    onStatusChanged: if (status === PageStatus.Deactivating) passBackend.clearDetail()
+    property bool editing: false
+    RemorsePopup { id: trashConfirmation }
+    function clearEdit() {
+        editing=false; editTitle.text=""; editUsername.text=""; editEmail.text=""
+    }
+    onStatusChanged: if (status === PageStatus.Deactivating) { clearEdit(); passBackend.clearDetail() }
+    Connections {
+        target: Qt.application
+        onStateChanged: if(Qt.application.state!==Qt.ApplicationActive) page.clearEdit()
+    }
+    Connections {
+        target: passBackend
+        onChanged: if(!passBackend.detail.isLogin && page.editing) page.clearEdit()
+        onMutationSucceeded: if((kind==="edit-login" || kind==="trash-login") && page.status===PageStatus.Active) pageStack.pop()
+    }
     SilicaFlickable {
         anchors.fill: parent
         contentHeight: content.height + Theme.paddingLarge
+        PullDownMenu {
+            MenuItem {
+                text: "Move to trash"
+                enabled: passBackend.detail.isLogin===true && !passBackend.busy && !page.editing
+                onClicked: trashConfirmation.execute("Moving login to trash", function() {
+                    if(page.status===PageStatus.Active && Qt.application.state===Qt.ApplicationActive &&
+                       passBackend.detail.isLogin===true && !passBackend.busy) passBackend.trashLogin()
+                })
+            }
+            MenuItem {
+                text: "Edit login"
+                enabled: passBackend.detail.isLogin===true && !passBackend.busy && !page.editing
+                onClicked: {
+                    passBackend.hidePassword()
+                    editTitle.text=passBackend.detail.title || ""
+                    editUsername.text=passBackend.detail.username || ""
+                    editEmail.text=passBackend.detail.email || ""
+                    page.editing=true
+                }
+            }
+        }
         Column {
             id: content
             width: parent.width
             spacing: Theme.paddingMedium
             PageHeader { title: "Login details" }
+            Column {
+                width: parent.width
+                visible: page.editing
+                TextField { id: editTitle; width: parent.width; label: "Title"; inputMethodHints: Qt.ImhNoPredictiveText }
+                TextField { id: editUsername; width: parent.width; label: "Username"; inputMethodHints: Qt.ImhNoPredictiveText }
+                TextField { id: editEmail; width: parent.width; label: "Email"; inputMethodHints: Qt.ImhEmailCharactersOnly | Qt.ImhNoPredictiveText }
+                Label {
+                    x: Theme.horizontalPageMargin
+                    width: parent.width-2*Theme.horizontalPageMargin
+                    text: "Only these fields can be edited. Their new values are passed as CLI arguments and may be visible to other processes. Do not enter secrets here."
+                    wrapMode: Text.Wrap
+                    color: Theme.secondaryColor
+                }
+                Button {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: "Save changes"
+                    enabled: !passBackend.busy && editTitle.text.trim().length>0 && editTitle.text.length<=128 && editUsername.text.length<=256 && editEmail.text.length<=256
+                    onClicked: {
+                        passBackend.editLogin(editTitle.text,editUsername.text,editEmail.text)
+                        if(passBackend.writing) page.clearEdit()
+                    }
+                }
+                Button { anchors.horizontalCenter: parent.horizontalCenter; text: "Cancel"; onClicked: page.clearEdit() }
+            }
             Repeater {
                 model: [
                     {title:"Title", value:passBackend.detail.title || ""},
@@ -21,14 +80,14 @@ Page {
                 delegate: Column {
                     x: Theme.horizontalPageMargin
                     width: content.width-2*Theme.horizontalPageMargin
-                    visible: modelData.value.length > 0
+                    visible: !page.editing && modelData.value.length > 0
                     Label { text: modelData.title; color: Theme.secondaryHighlightColor; font.pixelSize: Theme.fontSizeSmall }
                     Label { width: parent.width; text: modelData.value; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
                 }
             }
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
-                visible: passBackend.detail.isLogin === true
+                visible: !page.editing && passBackend.detail.isLogin === true
                 enabled: !passBackend.busy
                 text: passBackend.password.length ? "Hide password" : "Reveal for 15 seconds"
                 onClicked: passBackend.password.length ? passBackend.hidePassword() : passBackend.revealPassword()

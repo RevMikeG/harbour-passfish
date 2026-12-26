@@ -25,7 +25,7 @@ RUNTIME = Path("/run/user") / str(UID) / "passfish"
 SOCKET = RUNTIME / "backend.sock"
 CLI = Path.home() / "protonpass-test/bin/pass-cli"
 SESSION = Path.home() / ".local/share/harbour-passfish/service-session"
-MAX_REQUEST = 4096
+MAX_REQUEST = 32768
 MAX_RESPONSE = 8 * 1024 * 1024
 
 def join_private_keyring():
@@ -82,6 +82,34 @@ def identifier(value):
         raise ValueError("Bad identifier")
     return value
 
+MUTATIONS = frozenset(("create-login", "edit-login", "trash-login"))
+EDIT_FIELDS = ("title", "username", "email")
+
+def field_text(value, maximum, required=False):
+    if (not isinstance(value, str) or len(value.encode("utf-8")) > maximum
+            or any(ord(c) < 32 or ord(c) == 127 for c in value)
+            or (required and not value.strip())):
+        raise ValueError("Invalid login field")
+    return value
+
+def login_template(fields):
+    if not isinstance(fields, dict) or set(fields) != {"title", "username", "email", "password", "urls"}:
+        raise ValueError("Invalid login template")
+    urls = fields["urls"]
+    if not isinstance(urls, list) or len(urls) > 5:
+        raise ValueError("Invalid URLs")
+    return {"title": field_text(fields["title"], 512, True),
+            "username": field_text(fields["username"], 1024),
+            "email": field_text(fields["email"], 1024),
+            "password": field_text(fields["password"], 4096),
+            "urls": [field_text(url, 2048, True) for url in urls]}
+
+def edit_fields(fields):
+    if not isinstance(fields, dict) or not fields or not set(fields) <= set(EDIT_FIELDS):
+        raise ValueError("Invalid editable fields")
+    return {name: field_text(fields[name], 512 if name == "title" else 1024, name == "title")
+            for name in EDIT_FIELDS if name in fields}
+
 def operation(req):
     kind = req.get("kind")
     if kind == "vaults" and set(req) == {"kind"}:
@@ -90,6 +118,17 @@ def operation(req):
         return ["item", "list", "--share-id", identifier(req["share"]), "--filter-state", "active", "--output", "json"]
     if kind in ("detail", "reveal") and set(req) == {"kind", "share", "item"}:
         return ["item", "view", "--share-id", identifier(req["share"]), "--item-id", identifier(req["item"]), "--output", "json"]
+    if kind == "create-login" and set(req) == {"kind", "share", "fields"}:
+        login_template(req["fields"])
+        return ["item", "create", "login", "--share-id", identifier(req["share"]), "--from-template", "-"]
+    if kind == "edit-login" and set(req) == {"kind", "share", "item", "fields"}:
+        fields = edit_fields(req["fields"])
+        args = ["item", "update", "--share-id", identifier(req["share"]), "--item-id", identifier(req["item"])]
+        for name, value in fields.items():
+            args.extend(["--field", name + "=" + value])
+        return args
+    if kind == "trash-login" and set(req) == {"kind", "share", "item"}:
+        return ["item", "trash", "--share-id", identifier(req["share"]), "--item-id", identifier(req["item"])]
     if kind == "lock" and set(req) == {"kind"}:
         return ["session", "lock"]
     raise ValueError("Unsupported operation")
@@ -152,10 +191,19 @@ def safe_error(output):
         return "No authenticated session. Sign in to Proton Pass."
     return "Proton Pass operation failed. Check the session and connection; use terminal recovery if needed."
 
-def cli_call(args):
-    return subprocess.run([str(CLI)] + args, env=environment(),
-                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                          stderr=subprocess.PIPE, timeout=25, check=False)
+def cli_call(args, payload=None):
+    source = {"stdin": subprocess.DEVNULL} if payload is None else {"input": payload}
+    return subprocess.run([str(CLI)] + args, env=environment(), **source,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=25, check=False)
+
+def active_login(root, req):
+    try:
+        item = root["item"]
+        return (item["id"] == req["item"] and item["share_id"] == req["share"]
+                and item["state"].lower() == "active"
+                and isinstance(item["content"]["content"]["Login"], dict))
+    except (AttributeError, KeyError, TypeError):
+        return False
 
 def auth_begin(kind):
     GATE.close()
@@ -182,23 +230,57 @@ def auth_finish(kind, status, challenged, submitted, output):
 
 def standard(conn, req):
     secure_directory(SESSION)
-    args = operation(req)
-    if req["kind"] == "lock":
+    try:
+        args = operation(req)
+    except (ValueError, TypeError, UnicodeError):
+        respond(conn, {"ok": False, "error": "Invalid or unsupported request."})
+        return
+    kind = req["kind"]
+    if kind == "lock":
         GATE.close()
     elif not GATE.allowed():
         respond(conn, {"ok": False, "error": LOCKED})
         return
     try:
-        run = cli_call(args)
+        if kind in ("edit-login", "trash-login"):
+            check = cli_call(operation({"kind": "detail", "share": req["share"], "item": req["item"]}))
+            if check.returncode:
+                GATE.close()
+                respond(conn, {"ok": False, "error": safe_error(check.stderr + check.stdout)})
+                return
+            try:
+                valid = len(check.stdout) <= MAX_RESPONSE and active_login(json.loads(check.stdout), req)
+            except (ValueError, TypeError):
+                valid = False
+            if not valid:
+                respond(conn, {"ok": False, "error": "Only active login entries can be changed."})
+                return
+            if not GATE.allowed():
+                respond(conn, {"ok": False, "error": LOCKED})
+                return
+        if kind == "create-login":
+            # Never put new credentials into process arguments or a temporary file.
+            payload = json.dumps(login_template(req["fields"]), ensure_ascii=True).encode("utf-8")
+            run = cli_call(args, payload)
+        else:
+            run = cli_call(args)
     except (OSError, subprocess.TimeoutExpired):
         GATE.close()
-        respond(conn, {"ok": False, "error": "CLI request failed or timed out. Passfish remains locked."})
+        message = ("Write outcome unknown. Unlock and refresh before trying again." if kind in MUTATIONS
+                   else "CLI request failed or timed out. Passfish remains locked.")
+        respond(conn, {"ok": False, "error": message})
         return
     if run.returncode:
         GATE.close()
         respond(conn, {"ok": False, "error": safe_error(run.stderr + run.stdout)})
         return
-    if req["kind"] == "lock":
+    if kind == "lock":
+        respond(conn, {"ok": True, "data": {}})
+        return
+    if kind in MUTATIONS:
+        # A successful write is already committed; do not retry automatically or return CLI output.
+        if GATE.allowed():
+            GATE.open()
         respond(conn, {"ok": True, "data": {}})
         return
     if len(run.stdout) > MAX_RESPONSE:

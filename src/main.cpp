@@ -32,6 +32,8 @@ class PassBackend : public QObject {
     Q_PROPERTY(QString password READ password NOTIFY changed)
     Q_PROPERTY(QString message READ message NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
+    Q_PROPERTY(bool writing READ writing NOTIFY changed)
+    Q_PROPERTY(bool vaultSelected READ vaultSelected NOTIFY changed)
     Q_PROPERTY(bool authBusy READ authBusy NOTIFY changed)
     Q_PROPERTY(bool authCanOpen READ authCanOpen NOTIFY changed)
     Q_PROPERTY(QString authPrompt READ authPrompt NOTIFY changed)
@@ -51,6 +53,8 @@ public:
     QString password() const { return pw; }
     QString message() const { return msg; }
     bool busy() const { return active != nullptr || auth != nullptr; }
+    bool writing() const { return active && isMutation(task); }
+    bool vaultSelected() const { return !selectedShare.isEmpty() && contains(vv,"shareId",selectedShare); }
     bool authBusy() const { return auth != nullptr; }
     bool authCanOpen() const { return !authUrl.isEmpty(); }
     QString authPrompt() const { return prompt; }
@@ -86,7 +90,7 @@ public:
     }
 
     Q_INVOKABLE void loadVaults() {
-        if(auth) return;
+        if(auth || writing()) return;
         refreshPending=false;
         cancel();
         vv.clear(); ii.clear(); dd.clear(); hidePassword();
@@ -94,16 +98,40 @@ public:
         run("vaults");
     }
     Q_INVOKABLE void loadItems(const QString &share) {
-        if (!contains(vv,"shareId",share)) return;
+        if (writing() || !contains(vv,"shareId",share)) return;
         cancel();
         ii.clear(); dd.clear(); hidePassword();
         selectedShare=share; selectedItem.clear();
         run("items");
     }
     Q_INVOKABLE void loadDetail(const QString &id) {
-        if (!contains(ii,"id",id) || selectedShare.isEmpty()) return;
+        if (writing() || !contains(ii,"id",id) || selectedShare.isEmpty()) return;
         cancel(); dd.clear(); hidePassword(); selectedItem=id;
         run("detail");
+    }
+    Q_INVOKABLE void createLogin(const QString &title, const QString &username,
+                                 const QString &email, const QString &password,
+                                 const QString &website) {
+        if(busy() || !vaultSelected() || title.trimmed().isEmpty()) return;
+        QStringList urls;
+        if(!website.trimmed().isEmpty()) urls.append(website.trimmed());
+        QJsonObject fields{{"title",title},{"username",username},{"email",email},
+                           {"password",password},{"urls",QJsonArray::fromStringList(urls)}};
+        run("create-login", fields);
+    }
+    Q_INVOKABLE void editLogin(const QString &title, const QString &username, const QString &email) {
+        if(busy() || !vaultSelected() || selectedItem.isEmpty() ||
+           !dd.value("isLogin").toBool() || title.trimmed().isEmpty()) return;
+        QJsonObject fields;
+        if(title!=dd.value("title").toString()) fields.insert("title",title);
+        if(username!=dd.value("username").toString()) fields.insert("username",username);
+        if(email!=dd.value("email").toString()) fields.insert("email",email);
+        if(fields.isEmpty()){ msg="No changes to save."; emit changed(); return; }
+        hidePassword(); run("edit-login",fields);
+    }
+    Q_INVOKABLE void trashLogin() {
+        if(busy() || !vaultSelected() || selectedItem.isEmpty() || !dd.value("isLogin").toBool()) return;
+        hidePassword(); run("trash-login");
     }
     Q_INVOKABLE void revealPassword() {
         if (selectedShare.isEmpty() || selectedItem.isEmpty() || dd.isEmpty() || busy()) return;
@@ -116,17 +144,18 @@ public:
         emit changed();
     }
     Q_INVOKABLE void clearDetail() {
-        cancel(); hidePassword(); dd.clear(); selectedItem.clear(); emit changed();
+        if(active && (task=="detail" || task=="reveal")) cancel();
+        hidePassword(); dd.clear(); selectedItem.clear(); emit changed();
     }
     Q_INVOKABLE void suspend() {
         // Do not cancel an explicit lock just because the app loses focus.
-        if(!active || task!="lock") cancel();
+        if(!active || (task!="lock" && !writing())) cancel();
         hidePassword(); dd.clear(); ii.clear(); vv.clear();
         selectedShare.clear(); selectedItem.clear();
         msg="For privacy, refresh the vault list when you return."; emit changed();
     }
     Q_INVOKABLE void lockSession() {
-        if(auth) return;
+        if(auth || writing()) return;
         idle.stop();
         refreshPending=false;
         suspend();
@@ -135,6 +164,7 @@ public:
 
 signals:
     void changed();
+    void mutationSucceeded(const QString &kind);
 
 private:
     QVariantList vv,ii;
@@ -149,6 +179,9 @@ private:
     QString prompt,authMsg,authKind;
     bool refreshPending=true;
 
+    static bool isMutation(const QString &kind) {
+        return kind=="create-login" || kind=="edit-login" || kind=="trash-login";
+    }
     static QString socketPath() {
         return QString("/run/user/%1/passfish/backend.sock").arg(static_cast<unsigned long>(getuid()));
     }
@@ -251,27 +284,30 @@ private:
         if(active!=p) return;
         cancel(); idle.stop(); suspend(); msg=message; emit changed();
     }
-    void run(const QString &kind) {
+    void run(const QString &kind, const QJsonObject &fields=QJsonObject()) {
         cancel();
         if(QGuiApplication::applicationState()!=Qt::ApplicationActive) {
             msg="Return to Passfish and refresh."; emit changed(); return;
         }
         QJsonObject req{{"kind",kind}};
-        if(kind=="items" || kind=="detail" || kind=="reveal") req.insert("share",selectedShare);
-        if(kind=="detail" || kind=="reveal") req.insert("item",selectedItem);
-        const QByteArray request=QJsonDocument(req).toJson(QJsonDocument::Compact)+"\n";
+        if(kind=="items" || kind=="detail" || kind=="reveal" || isMutation(kind)) req.insert("share",selectedShare);
+        if(kind=="detail" || kind=="reveal" || kind=="edit-login" || kind=="trash-login") req.insert("item",selectedItem);
+        if(kind=="create-login" || kind=="edit-login") req.insert("fields",fields);
+        QByteArray request=QJsonDocument(req).toJson(QJsonDocument::Compact)+"\n";
+        if(request.size()>32768){ request.fill(0); msg="Login data is too large."; emit changed(); return; }
         QLocalSocket *p=new QLocalSocket(this);
         active=p; task=kind;
         msg="Contacting Passfish backend…"; emit changed();
-        connect(p,&QLocalSocket::connected,this,[this,p,request](){
+        connect(p,&QLocalSocket::connected,this,[this,p,request]() mutable {
             if(active==p) p->write(request);
+            request.fill(0); request.clear();
         });
         connect(p,static_cast<void (QLocalSocket::*)(QLocalSocket::LocalSocketError)>(&QLocalSocket::error),this,
                 [this,p](QLocalSocket::LocalSocketError){
             fail(p,"Backend unavailable. Start passfish-backend.service and sign in from the terminal.");
         });
         connect(p,&QLocalSocket::disconnected,this,[this,p](){
-            if(active==p) fail(p,"Backend disconnected before replying.");
+            if(active==p) fail(p,writing() ? "Write outcome unknown. Refresh before retrying." : "Backend disconnected before replying.");
         });
         connect(p,&QLocalSocket::readyRead,this,[this,p,kind](){
             if(active!=p) return;
@@ -289,6 +325,16 @@ private:
                 idle.stop(); suspend(); msg=envelope.value("error").toString("Backend request failed."); emit changed(); return;
             }
             if(kind=="lock"){ msg="Session locked. Select Unlock session to continue."; emit changed(); return; }
+            if(isMutation(kind)){
+                const QString share=selectedShare;
+                dd.clear(); ii.clear(); selectedItem.clear(); hidePassword();
+                msg=kind=="trash-login" ? "Login moved to trash." : "Login saved.";
+                emit changed();
+                emit mutationSucceeded(kind);
+                if(!share.isEmpty() && QGuiApplication::applicationState()==Qt::ApplicationActive)
+                    loadItems(share);
+                return;
+            }
             const QJsonObject root=envelope.value("data").toObject();
             bool ok=true;
             if(kind=="vaults"){
@@ -324,7 +370,7 @@ private:
             else suspend();
             msg=ok?QString():QString("Unexpected or unsupported item response."); emit changed();
         });
-        QTimer::singleShot(30000,p,[this,p](){ if(active==p) fail(p,"Request timed out."); });
+        QTimer::singleShot(isMutation(kind) ? 60000 : 30000,p,[this,p](){ if(active==p) fail(p,writing() ? "Write outcome unknown. Refresh before retrying." : "Request timed out."); });
         p->connectToServer(socketPath());
     }
 };
