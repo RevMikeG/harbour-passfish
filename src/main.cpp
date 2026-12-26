@@ -1,5 +1,7 @@
 #include <sailfishapp.h>
 #include <QGuiApplication>
+#include <QClipboard>
+#include <QDateTime>
 #include <QQuickView>
 #include <QQmlContext>
 #include <QLocalSocket>
@@ -30,6 +32,11 @@ class PassBackend : public QObject {
     Q_PROPERTY(QVariantList items READ items NOTIFY changed)
     Q_PROPERTY(QVariantMap detail READ detail NOTIFY changed)
     Q_PROPERTY(QString password READ password NOTIFY changed)
+    Q_PROPERTY(QString note READ note NOTIFY changed)
+    Q_PROPERTY(bool noteVisible READ noteVisible NOTIFY changed)
+    Q_PROPERTY(QString totp READ totp NOTIFY changed)
+    Q_PROPERTY(bool totpVisible READ totpVisible NOTIFY changed)
+    Q_PROPERTY(int totpRemaining READ totpRemaining NOTIFY changed)
     Q_PROPERTY(QString message READ message NOTIFY changed)
     Q_PROPERTY(bool busy READ busy NOTIFY changed)
     Q_PROPERTY(bool writing READ writing NOTIFY changed)
@@ -42,15 +49,42 @@ public:
     explicit PassBackend(QObject *parent=nullptr) : QObject(parent) {
         idle.setSingleShot(true);
         connect(&idle, &QTimer::timeout, this, [this](){
-            if(!auth) { suspend(); msg="Passfish locked after inactivity. Unlock session to continue."; emit changed(); }
+            if(!auth) { clearClipboard(); suspend(); msg="Passfish locked after inactivity. Unlock session to continue."; emit changed(); }
         });
         expiry.setSingleShot(true);
         connect(&expiry, &QTimer::timeout, this, &PassBackend::hidePassword);
+        noteExpiry.setSingleShot(true);
+        connect(&noteExpiry,&QTimer::timeout,this,&PassBackend::hideNote);
+        clipboardExpiry.setSingleShot(true);
+        connect(&clipboardExpiry,&QTimer::timeout,this,&PassBackend::clearClipboard);
+        connect(QGuiApplication::clipboard(),&QClipboard::dataChanged,this,[this](){
+            if(!copied.isEmpty() && QGuiApplication::clipboard()->text()!=copied) {
+                clipboardExpiry.stop(); clipboardDeadline=0; copied.clear();
+            }
+        });
+        totpTick.setInterval(1000);
+        connect(&totpTick,&QTimer::timeout,this,[this](){
+            if(!showTotp) return;
+            if(QDateTime::currentMSecsSinceEpoch() >= totpDeadline) {
+                code.clear(); emit changed();
+                if(!busy() && QGuiApplication::applicationState()==Qt::ApplicationActive)
+                    run("totp");
+            } else emit changed();
+        });
     }
+    ~PassBackend() override { clearClipboard(); }
     QVariantList vaults() const { return vv; }
     QVariantList items() const { return ii; }
     QVariantMap detail() const { return dd; }
     QString password() const { return pw; }
+    QString note() const { return noteText; }
+    bool noteVisible() const { return showingNote; }
+    QString totp() const { return totpRemaining()>0 ? code : QString(); }
+    bool totpVisible() const { return showTotp; }
+    int totpRemaining() const {
+        if(code.isEmpty()) return 0;
+        return int(qMax(qint64(0), (totpDeadline-QDateTime::currentMSecsSinceEpoch()+999)/1000));
+    }
     QString message() const { return msg; }
     bool busy() const { return active != nullptr || auth != nullptr; }
     bool writing() const { return active && isMutation(task); }
@@ -84,6 +118,7 @@ public:
         bytes.fill(0); bytes.clear(); prompt.clear(); authMsg="Waiting for Proton Pass…"; emit changed();
     }
     void resume() {
+        if(clipboardDeadline && QDateTime::currentMSecsSinceEpoch()>=clipboardDeadline) clearClipboard();
         if(!auth && refreshPending && QGuiApplication::applicationState()==Qt::ApplicationActive){
             refreshPending=false; loadVaults();
         }
@@ -93,20 +128,20 @@ public:
         if(auth || writing()) return;
         refreshPending=false;
         cancel();
-        vv.clear(); ii.clear(); dd.clear(); hidePassword();
+        vv.clear(); ii.clear(); dd.clear(); hidePassword(); hideNote(); hideTotp();
         selectedShare.clear(); selectedItem.clear();
         run("vaults");
     }
     Q_INVOKABLE void loadItems(const QString &share) {
         if (writing() || !contains(vv,"shareId",share)) return;
         cancel();
-        ii.clear(); dd.clear(); hidePassword();
+        ii.clear(); dd.clear(); hidePassword(); hideNote(); hideTotp();
         selectedShare=share; selectedItem.clear();
         run("items");
     }
     Q_INVOKABLE void loadDetail(const QString &id) {
         if (writing() || !contains(ii,"id",id) || selectedShare.isEmpty()) return;
-        cancel(); dd.clear(); hidePassword(); selectedItem=id;
+        cancel(); dd.clear(); hidePassword(); hideNote(); hideTotp(); selectedItem=id;
         run("detail");
     }
     Q_INVOKABLE void createLogin(const QString &title, const QString &username,
@@ -118,6 +153,15 @@ public:
         QJsonObject fields{{"title",title},{"username",username},{"email",email},
                            {"password",password},{"urls",QJsonArray::fromStringList(urls)}};
         run("create-login", fields);
+    }
+    Q_INVOKABLE void createNote(const QString &title,const QString &body) {
+        if(busy() || !vaultSelected() || title.trimmed().isEmpty()) return;
+        run("create-note",QJsonObject{{"title",title},{"note",body}});
+    }
+    Q_INVOKABLE void generatePassword(bool passphrase,int length,bool numbers,bool uppercase,bool symbols) {
+        if(busy() || !vaultSelected()) return;
+        run("generate",QJsonObject{{"mode",passphrase?"passphrase":"random"},{"length",length},
+                                  {"numbers",numbers},{"uppercase",uppercase},{"symbols",symbols}});
     }
     Q_INVOKABLE void editLogin(const QString &title, const QString &username, const QString &email) {
         if(busy() || !vaultSelected() || selectedItem.isEmpty() ||
@@ -133,6 +177,44 @@ public:
         if(busy() || !vaultSelected() || selectedItem.isEmpty() || !dd.value("isLogin").toBool()) return;
         hidePassword(); run("trash-login");
     }
+    Q_INVOKABLE void revealNote() {
+        if(busy() || !dd.value("isNote").toBool() || selectedItem.isEmpty()) return;
+        hideNote(); run("reveal-note");
+    }
+    Q_INVOKABLE void hideNote() {
+        noteExpiry.stop(); noteText.clear(); showingNote=false;
+        if(active && task=="reveal-note") cancel();
+        emit changed();
+    }
+    Q_INVOKABLE void revealTotp() {
+        if(busy() || !dd.value("hasTotp").toBool() || selectedItem.isEmpty()) return;
+        showTotp=true; code.clear(); totpDeadline=0; totpTick.start(); run("totp");
+    }
+    Q_INVOKABLE void hideTotp() {
+        totpTick.stop(); showTotp=false; code.clear(); totpDeadline=0;
+        if(active && task=="totp") cancel();
+        emit changed();
+    }
+    Q_INVOKABLE void copyField(const QString &field) {
+        if(busy() || !vaultSelected() || QGuiApplication::applicationState()!=Qt::ApplicationActive) return;
+        QString value;
+        int duration=30000;
+        if(field=="password") value=pw;
+        else if(field=="username" || field=="email") value=dd.value(field).toString();
+        else if(field=="totp") { value=totp(); duration=int(qMin(qint64(30000),totpDeadline-QDateTime::currentMSecsSinceEpoch())); }
+        if(value.isEmpty() || duration<=0) return;
+        clearClipboard();
+        copied=value; clipboardDeadline=QDateTime::currentMSecsSinceEpoch()+duration;
+        QGuiApplication::clipboard()->setText(value);
+        clipboardExpiry.start(duration);
+        msg="Copied temporarily."; emit changed();
+    }
+    Q_INVOKABLE void clearClipboard() {
+        clipboardExpiry.stop(); clipboardDeadline=0;
+        const bool same=!copied.isEmpty() && QGuiApplication::clipboard()->text()==copied;
+        copied.clear();
+        if(same) QGuiApplication::clipboard()->clear();
+    }
     Q_INVOKABLE void revealPassword() {
         if (selectedShare.isEmpty() || selectedItem.isEmpty() || dd.isEmpty() || busy()) return;
         hidePassword();
@@ -144,19 +226,20 @@ public:
         emit changed();
     }
     Q_INVOKABLE void clearDetail() {
-        if(active && (task=="detail" || task=="reveal")) cancel();
-        hidePassword(); dd.clear(); selectedItem.clear(); emit changed();
+        if(active && (task=="detail" || task=="reveal" || task=="reveal-note" || task=="totp")) cancel();
+        hidePassword(); hideNote(); hideTotp(); dd.clear(); selectedItem.clear(); emit changed();
     }
     Q_INVOKABLE void suspend() {
         // Do not cancel an explicit lock just because the app loses focus.
         if(!active || (task!="lock" && !writing())) cancel();
-        hidePassword(); dd.clear(); ii.clear(); vv.clear();
+        hidePassword(); hideNote(); hideTotp(); dd.clear(); ii.clear(); vv.clear();
         selectedShare.clear(); selectedItem.clear();
         msg="For privacy, refresh the vault list when you return."; emit changed();
     }
     Q_INVOKABLE void lockSession() {
         if(auth || writing()) return;
         idle.stop();
+        clearClipboard();
         refreshPending=false;
         suspend();
         run("lock");
@@ -165,14 +248,17 @@ public:
 signals:
     void changed();
     void mutationSucceeded(const QString &kind);
+    void passwordGenerated(const QString &value);
 
 private:
     QVariantList vv,ii;
     QVariantMap dd;
-    QString pw,msg,selectedShare,selectedItem,task;
+    QString pw,msg,selectedShare,selectedItem,task,noteText,code,copied;
+    bool showingNote=false,showTotp=false;
+    qint64 totpDeadline=0,clipboardDeadline=0;
     QLocalSocket *active=nullptr;
     QByteArray buffer;
-    QTimer expiry, idle;
+    QTimer expiry, idle, noteExpiry, clipboardExpiry, totpTick;
     QLocalSocket *auth=nullptr;
     QByteArray authBuffer;
     QUrl authUrl;
@@ -180,7 +266,7 @@ private:
     bool refreshPending=true;
 
     static bool isMutation(const QString &kind) {
-        return kind=="create-login" || kind=="edit-login" || kind=="trash-login";
+        return kind=="create-login" || kind=="create-note" || kind=="edit-login" || kind=="trash-login";
     }
     static QString socketPath() {
         return QString("/run/user/%1/passfish/backend.sock").arg(static_cast<unsigned long>(getuid()));
@@ -203,6 +289,7 @@ private:
     void startAuth(const QString &kind) {
         if(busy() || QGuiApplication::applicationState()!=Qt::ApplicationActive) return;
         idle.stop();
+        clearClipboard();
         suspend();
         refreshPending=false;
         authKind=kind;
@@ -282,7 +369,7 @@ private:
     }
     void fail(QLocalSocket *p, const QString &message) {
         if(active!=p) return;
-        cancel(); idle.stop(); suspend(); msg=message; emit changed();
+        cancel(); idle.stop(); clearClipboard(); suspend(); msg=message; emit changed();
     }
     void run(const QString &kind, const QJsonObject &fields=QJsonObject()) {
         cancel();
@@ -290,9 +377,9 @@ private:
             msg="Return to Passfish and refresh."; emit changed(); return;
         }
         QJsonObject req{{"kind",kind}};
-        if(kind=="items" || kind=="detail" || kind=="reveal" || isMutation(kind)) req.insert("share",selectedShare);
-        if(kind=="detail" || kind=="reveal" || kind=="edit-login" || kind=="trash-login") req.insert("item",selectedItem);
-        if(kind=="create-login" || kind=="edit-login") req.insert("fields",fields);
+        if(kind=="items" || kind=="detail" || kind=="reveal" || kind=="reveal-note" || kind=="totp" || isMutation(kind)) req.insert("share",selectedShare);
+        if(kind=="detail" || kind=="reveal" || kind=="reveal-note" || kind=="totp" || kind=="edit-login" || kind=="trash-login") req.insert("item",selectedItem);
+        if(kind=="create-login" || kind=="create-note" || kind=="edit-login" || kind=="generate") req.insert("fields",fields);
         QByteArray request=QJsonDocument(req).toJson(QJsonDocument::Compact)+"\n";
         if(request.size()>32768){ request.fill(0); msg="Login data is too large."; emit changed(); return; }
         QLocalSocket *p=new QLocalSocket(this);
@@ -322,13 +409,13 @@ private:
             }
             const QJsonObject envelope=doc.object();
             if(!envelope.value("ok").toBool()){
-                idle.stop(); suspend(); msg=envelope.value("error").toString("Backend request failed."); emit changed(); return;
+                idle.stop(); clearClipboard(); suspend(); msg=envelope.value("error").toString("Backend request failed."); emit changed(); return;
             }
             if(kind=="lock"){ msg="Session locked. Select Unlock session to continue."; emit changed(); return; }
             if(isMutation(kind)){
                 const QString share=selectedShare;
-                dd.clear(); ii.clear(); selectedItem.clear(); hidePassword();
-                msg=kind=="trash-login" ? "Login moved to trash." : "Login saved.";
+                dd.clear(); ii.clear(); selectedItem.clear(); hidePassword(); hideNote(); hideTotp();
+                msg=kind=="trash-login" ? "Login moved to trash." : (kind=="create-note" ? "Note saved." : "Login saved.");
                 emit changed();
                 emit mutationSucceeded(kind);
                 if(!share.isEmpty() && QGuiApplication::applicationState()==Qt::ApplicationActive)
@@ -337,7 +424,12 @@ private:
             }
             const QJsonObject root=envelope.value("data").toObject();
             bool ok=true;
-            if(kind=="vaults"){
+            if(kind=="generate"){
+                QString value=root.value("value").toString();
+                ok=!value.isEmpty() && value.size()<=512;
+                if(ok && QGuiApplication::applicationState()==Qt::ApplicationActive) emit passwordGenerated(value);
+                value.clear();
+            } else if(kind=="vaults"){
                 if(!root.value("vaults").isArray()) ok=false;
                 else for(const QJsonValue &v : root.value("vaults").toArray()) {
                     auto o=v.toObject(); QString id=o.value("share_id").toString();
@@ -360,14 +452,25 @@ private:
                     QStringList urls;
                     for(const QJsonValue &u : login.value("urls").toArray()) if(u.isString()) urls.append(u.toString());
                     dd={{"title",outer.value("title").toString()},{"username",login.value("username").toString()},
-                        {"email",login.value("email").toString()},{"urls",urls.join("\n")},{"isLogin",!login.isEmpty()}};
+                        {"email",login.value("email").toString()},{"urls",urls.join("\n")},
+                        {"isLogin",outer.value("is_login").toBool()},{"isNote",outer.value("is_note").toBool()},
+                        {"hasTotp",outer.value("has_totp").toBool()}};
                 } else if(kind=="reveal"){
                     pw=login.value("password").toString();
                     if(pw.isEmpty()) ok=false; else expiry.start(15000);
+                } else if(kind=="reveal-note"){
+                    ok=outer.value("note").isString();
+                    if(ok){ noteText=outer.value("note").toString(); showingNote=true; noteExpiry.start(30000); }
+                } else if(kind=="totp"){
+                    const QJsonObject value=outer.value("totp").toObject();
+                    code=value.value("code").toString();
+                    totpDeadline=qint64(value.value("expires_ms").toDouble());
+                    ok=showTotp && (code.size()==6 || code.size()==8) && totpDeadline>0;
+                    if(ok && totpRemaining()==0) code.clear();
                 }
             }
-            if(ok) idle.start(300000);
-            else suspend();
+            if(ok && kind!="totp") idle.start(300000);
+            else if(!ok) { clearClipboard(); suspend(); }
             msg=ok?QString():QString("Unexpected or unsupported item response."); emit changed();
         });
         QTimer::singleShot(isMutation(kind) ? 60000 : 30000,p,[this,p](){ if(active==p) fail(p,writing() ? "Write outcome unknown. Refresh before retrying." : "Request timed out."); });

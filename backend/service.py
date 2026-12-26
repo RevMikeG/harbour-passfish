@@ -1,5 +1,9 @@
 #!/usr/bin/python3
 """Passfish development backend: narrowly scoped IPC around official Pass CLI."""
+import base64
+import binascii
+import hashlib
+import hmac
 import ctypes
 import errno
 import json
@@ -17,7 +21,7 @@ import subprocess
 import termios
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qs
 
 UID = os.getuid()
 APP = "/usr/bin/harbour-passfish"
@@ -82,7 +86,7 @@ def identifier(value):
         raise ValueError("Bad identifier")
     return value
 
-MUTATIONS = frozenset(("create-login", "edit-login", "trash-login"))
+MUTATIONS = frozenset(("create-login", "create-note", "edit-login", "trash-login"))
 EDIT_FIELDS = ("title", "username", "email")
 
 def field_text(value, maximum, required=False):
@@ -110,17 +114,82 @@ def edit_fields(fields):
     return {name: field_text(fields[name], 512 if name == "title" else 1024, name == "title")
             for name in EDIT_FIELDS if name in fields}
 
+def note_template(fields):
+    if not isinstance(fields, dict) or set(fields) != {"title", "note"}:
+        raise ValueError("Invalid note template")
+    note = fields["note"]
+    if (not isinstance(note, str) or len(note.encode("utf-8")) > 6000
+            or any((ord(c) < 32 and c not in "\n\r\t") or ord(c) == 127 for c in note)):
+        raise ValueError("Invalid note")
+    return {"title": field_text(fields["title"], 512, True), "note": note}
+
+def generator_args(fields):
+    if not isinstance(fields, dict) or set(fields) != {"mode","length","numbers","uppercase","symbols"}:
+        raise ValueError("Invalid generator settings")
+    mode, length = fields["mode"], fields["length"]
+    if type(length) != int or any(type(fields[k]) != bool for k in ("numbers","uppercase","symbols")):
+        raise ValueError("Invalid generator settings")
+    flag = lambda name: str(fields[name]).lower()
+    if mode == "random" and 16 <= length <= 64:
+        return ["password","generate","random","--length",str(length),"--numbers",flag("numbers"),
+                "--uppercase",flag("uppercase"),"--symbols",flag("symbols")]
+    if mode == "passphrase" and 4 <= length <= 10:
+        return ["password","generate","passphrase","--count",str(length),"--separator","hyphens",
+                "--capitalize",flag("uppercase"),"--numbers",flag("numbers")]
+    raise ValueError("Invalid generator settings")
+
+def generated_value(raw, fields):
+    value = raw.decode("utf-8").rstrip("\r\n")
+    field_text(value, 512, True)
+    if fields["mode"] == "random" and len(value) != fields["length"]:
+        raise ValueError("Unexpected generated password")
+    if fields["mode"] == "passphrase" and len(value.split("-")) != fields["length"]:
+        raise ValueError("Unexpected generated passphrase")
+    return {"value": value}
+
+def totp_value(uri, now=None):
+    # RFC 6238: preserve URI-specific period, digest and digits. Never return the seed.
+    if not isinstance(uri, str) or len(uri) > 8192:
+        raise ValueError("Invalid TOTP URI")
+    parsed = urlsplit(uri)
+    if parsed.scheme.lower() != "otpauth" or parsed.netloc.lower() != "totp":
+        raise ValueError("Unsupported TOTP URI")
+    options = parse_qs(parsed.query, keep_blank_values=True, max_num_fields=32)
+    if any(len(values) != 1 for values in options.values()):
+        raise ValueError("Ambiguous TOTP URI")
+    get = lambda name, default: options.get(name, [default])[0]
+    digest = {"SHA1":hashlib.sha1,"SHA256":hashlib.sha256,"SHA512":hashlib.sha512}.get(get("algorithm","SHA1").upper())
+    digits, period = int(get("digits","6")), int(get("period","30"))
+    encoded = get("secret","").upper().rstrip("=")
+    if not digest or digits not in (6,8) or not 15 <= period <= 300 or not re.fullmatch(r"[A-Z2-7]{1,512}",encoded):
+        raise ValueError("Unsupported TOTP parameters")
+    try:
+        key = base64.b32decode(encoded + "=" * (-len(encoded) % 8))
+    except (ValueError, binascii.Error):
+        raise ValueError("Invalid TOTP seed") from None
+    now = time.time() if now is None else now
+    counter = int(now // period)
+    mac = hmac.new(key, struct.pack(">Q",counter), digest).digest()
+    offset = mac[-1] & 15
+    code = (int.from_bytes(mac[offset:offset+4],"big") & 0x7fffffff) % (10**digits)
+    return {"code":str(code).zfill(digits), "expires_ms":(counter+1)*period*1000}
+
 def operation(req):
     kind = req.get("kind")
     if kind == "vaults" and set(req) == {"kind"}:
         return ["vault", "list", "--output", "json"]
     if kind == "items" and set(req) == {"kind", "share"}:
         return ["item", "list", "--share-id", identifier(req["share"]), "--filter-state", "active", "--output", "json"]
-    if kind in ("detail", "reveal") and set(req) == {"kind", "share", "item"}:
+    if kind in ("detail", "reveal", "reveal-note", "totp") and set(req) == {"kind", "share", "item"}:
         return ["item", "view", "--share-id", identifier(req["share"]), "--item-id", identifier(req["item"]), "--output", "json"]
     if kind == "create-login" and set(req) == {"kind", "share", "fields"}:
         login_template(req["fields"])
         return ["item", "create", "login", "--share-id", identifier(req["share"]), "--from-template", "-"]
+    if kind == "create-note" and set(req) == {"kind", "share", "fields"}:
+        note_template(req["fields"])
+        return ["item", "create", "note", "--share-id", identifier(req["share"]), "--from-template", "-"]
+    if kind == "generate" and set(req) == {"kind", "fields"}:
+        return generator_args(req["fields"])
     if kind == "edit-login" and set(req) == {"kind", "share", "item", "fields"}:
         fields = edit_fields(req["fields"])
         args = ["item", "update", "--share-id", identifier(req["share"]), "--item-id", identifier(req["item"])]
@@ -141,15 +210,34 @@ def sanitize(kind, root):
         return {"vaults": [subset(v, ("name", "share_id")) for v in root["vaults"]]}
     if kind == "items":
         return {"items": [subset(i, ("id", "share_id", "title", "item_type")) for i in root["items"]]}
-    if kind in ("detail", "reveal"):
+    if kind in ("detail", "reveal", "reveal-note", "totp"):
         item = root["item"]
         outer = item["content"]
-        login = outer.get("content", {}).get("Login", {})
-        kind_fields = ("email", "username", "urls") if kind == "detail" else ("password",)
-        # Keep the expected schema but return only necessary fields.
-        return {"item": {"id": item["id"], "share_id": item["share_id"],
-                         "content": {"title": outer.get("title", ""),
-                                     "content": {"Login": subset(login, kind_fields)} if login else {}}}}
+        content = outer.get("content", {})
+        login = content.get("Login") if isinstance(content, dict) else None
+        is_login = isinstance(login, dict)
+        is_note = content == "Note" or (isinstance(content, dict) and "Note" in content)
+        result = {"item":{"id":item["id"],"share_id":item["share_id"],
+                          "content":{"title":outer.get("title",""),"content":{}}}}
+        safe = result["item"]["content"]
+        if kind == "detail":
+            safe["is_login"] = is_login
+            safe["is_note"] = is_note
+            safe["has_totp"] = is_login and bool(login.get("totp_uri"))
+            if is_login:
+                safe["content"]["Login"] = subset(login, ("email","username","urls"))
+        elif kind == "reveal" and is_login:
+            safe["content"]["Login"] = subset(login, ("password",))
+        elif kind == "reveal-note" and is_note:
+            note = outer.get("note","")
+            if not isinstance(note,str) or len(note.encode("utf-8")) > 65536:
+                raise ValueError("Unsupported note")
+            safe["note"] = note
+        elif kind == "totp" and is_login:
+            safe["totp"] = totp_value(login.get("totp_uri"))
+        else:
+            raise ValueError("Unsupported item operation")
+        return result
     return {}
 
 def respond(conn, value):
@@ -258,9 +346,10 @@ def standard(conn, req):
             if not GATE.allowed():
                 respond(conn, {"ok": False, "error": LOCKED})
                 return
-        if kind == "create-login":
+        if kind in ("create-login","create-note"):
             # Never put new credentials into process arguments or a temporary file.
-            payload = json.dumps(login_template(req["fields"]), ensure_ascii=True).encode("utf-8")
+            template = login_template if kind == "create-login" else note_template
+            payload = json.dumps(template(req["fields"]), ensure_ascii=True).encode("utf-8")
             run = cli_call(args, payload)
         else:
             run = cli_call(args)
@@ -287,14 +376,16 @@ def standard(conn, req):
         respond(conn, {"ok": False, "error": "CLI response too large."})
         return
     try:
-        data = sanitize(req["kind"], json.loads(run.stdout))
+        data = generated_value(run.stdout, req["fields"]) if kind == "generate" else sanitize(kind, json.loads(run.stdout))
     except (TypeError, ValueError, KeyError, AttributeError):
         respond(conn, {"ok": False, "error": "Unsupported CLI response."})
         return
     if not GATE.allowed():
         respond(conn, {"ok": False, "error": LOCKED})
         return
-    GATE.open()
+    # A live TOTP display must not keep the app unlocked indefinitely.
+    if kind != "totp":
+        GATE.open()
     respond(conn, {"ok": True, "data": data})
 
 INTERACTIVE = {

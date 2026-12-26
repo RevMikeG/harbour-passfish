@@ -34,6 +34,7 @@ Page {
                 enabled: passBackend.detail.isLogin===true && !passBackend.busy && !page.editing
                 onClicked: {
                     passBackend.hidePassword()
+                    passBackend.hideTotp()
                     editTitle.text=passBackend.detail.title || ""
                     editUsername.text=passBackend.detail.username || ""
                     editEmail.text=passBackend.detail.email || ""
@@ -45,7 +46,7 @@ Page {
             id: content
             width: parent.width
             spacing: Theme.paddingMedium
-            PageHeader { title: "Login details" }
+            PageHeader { title: passBackend.detail.isNote ? "Secure note" : (passBackend.detail.isLogin ? "Login details" : "Item details") }
             Column {
                 width: parent.width
                 visible: page.editing
@@ -87,6 +88,20 @@ Page {
             }
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
+                visible: !page.editing && !!passBackend.detail.username
+                enabled: !passBackend.busy
+                text: "Copy username"
+                onClicked: passBackend.copyField("username")
+            }
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: !page.editing && !!passBackend.detail.email
+                enabled: !passBackend.busy
+                text: "Copy email"
+                onClicked: passBackend.copyField("email")
+            }
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
                 visible: !page.editing && passBackend.detail.isLogin === true
                 enabled: !passBackend.busy
                 text: passBackend.password.length ? "Hide password" : "Reveal for 15 seconds"
@@ -100,10 +115,61 @@ Page {
                 textFormat: Text.PlainText
                 wrapMode: Text.WrapAnywhere
             }
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: !page.editing && passBackend.password.length>0
+                enabled: !passBackend.busy
+                text: "Copy password"
+                onClicked: passBackend.copyField("password")
+            }
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: !page.editing && passBackend.detail.hasTotp===true
+                enabled: !passBackend.busy || passBackend.totpVisible
+                text: passBackend.totpVisible ? "Hide authentication code" : "Show authentication code"
+                onClicked: passBackend.totpVisible ? passBackend.hideTotp() : passBackend.revealTotp()
+            }
+            Label {
+                width: parent.width
+                visible: passBackend.totpVisible && !page.editing
+                horizontalAlignment: Text.AlignHCenter
+                font.pixelSize: Theme.fontSizeExtraLarge
+                text: passBackend.totp || "…"
+                textFormat: Text.PlainText
+            }
+            Label {
+                width: parent.width
+                visible: passBackend.totpVisible && passBackend.totpRemaining>0 && !page.editing
+                horizontalAlignment: Text.AlignHCenter
+                text: "Changes in " + passBackend.totpRemaining + " seconds"
+                color: Theme.secondaryColor
+            }
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: passBackend.totpVisible && passBackend.totpRemaining>0 && !page.editing
+                enabled: !passBackend.busy
+                text: "Copy authentication code"
+                onClicked: passBackend.copyField("totp")
+            }
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: passBackend.detail.isNote===true
+                enabled: !passBackend.busy
+                text: passBackend.noteVisible ? "Hide note" : "Reveal note for 30 seconds"
+                onClicked: passBackend.noteVisible ? passBackend.hideNote() : passBackend.revealNote()
+            }
             Label {
                 x: Theme.horizontalPageMargin
                 width: parent.width-2*Theme.horizontalPageMargin
-                text: passBackend.message || (passBackend.detail.title && !passBackend.detail.isLogin ? "This item type is not supported in this preview." : "")
+                visible: passBackend.noteVisible
+                text: passBackend.note
+                textFormat: Text.PlainText
+                wrapMode: Text.WrapAnywhere
+            }
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width-2*Theme.horizontalPageMargin
+                text: passBackend.message || (passBackend.detail.title && !passBackend.detail.isLogin && !passBackend.detail.isNote ? "This item type is not supported in this preview." : "")
                 visible: text.length>0
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap

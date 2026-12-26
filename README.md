@@ -1,4 +1,4 @@
-# Passfish 0.3.0 — private development preview
+# Passfish 0.4.0 — private development preview
 
 Unofficial native Sailfish OS client for Proton Pass using separately installed official Pass CLI.
 Not affiliated with Proton. GPL-3.0-or-later.
@@ -64,6 +64,33 @@ restore from trash using another Proton Pass client. All writes require the unlo
 backend gate, and edit/trash verify the target is an active login. After a timeout or
 uncertain write outcome, refresh before attempting the operation again.
 
+## Generator, authentication codes, secure notes and clipboard (0.4.0)
+
+In New login use the official CLI generator to fill the password field. Choose 16–64
+random characters or 4–10 passphrase words, with configurable numbers, uppercase and
+(random passwords only) symbols. The generator output is kept in the active form; it
+is not copied to the clipboard automatically. Forms are cleared when leaving the page,
+on backgrounding, or when the vault data is cleared.
+
+Login detail pages with a primary TOTP URI can show and copy the current code.
+The backend computes RFC 6238 TOTP using Python's standard cryptographic library;
+the URI/seed never crosses IPC. SHA1, SHA256 and SHA512, six/eight digits and supported
+periods from 15–300 seconds are recognised. Live refresh does not reset the local idle
+lock. Custom/extra-field TOTP codes and TOTP enrolment are not yet supported.
+
+Choose New secure note in a vault. The note is created using a JSON template over
+stdin. Existing supported note items show only their title until revealed; the note
+is hidden after 30 seconds or as soon as the app is backgrounded. Editing existing
+notes is deliberately not supported because CLI updates take plaintext arguments.
+
+Copy username, email, password or TOTP using its dedicated button. The app attempts
+to clear its own clipboard content after 30 seconds (or the code expiry, if earlier)
+and on explicit lock, authentication, idle lock or clean app exit. It does not clear
+a different value copied by the user. Copying persists when switching apps to allow
+pasting; background suspension, abrupt process termination and clipboard history or
+other applications may prevent clearing or retain copies. This is a convenience,
+not a guaranteed deletion or secure autofill mechanism.
+
 ## Security boundaries and remaining work
 
 The service only listens on a local Unix socket in a mode-0700 user runtime directory with a
@@ -90,3 +117,5 @@ Device tests must verify build/install, backend startup, browser login, vault ac
 relaunch without an open terminal, dummy password reveal/timeout, and session locking.
 
 For 0.3.0 device testing, use a disposable entry: create, reveal, rename, verify password unchanged, trash, and confirm it can be restored in another Proton Pass client.
+
+For 0.4.0 device testing, use a disposable login and note: generate a random password and passphrase; create and reveal the note; verify a primary TOTP code against another client at rollover; verify clipboard paste, clearing and preservation of unrelated replacement text; verify session lock.

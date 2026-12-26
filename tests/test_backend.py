@@ -224,6 +224,85 @@ class BackendTests(unittest.TestCase):
             self.assertIn("outcome unknown",reply.call_args.args[1]["error"])
             self.assertFalse(b.GATE.allowed())
 
+    def test_totp_rfc6238_vectors(self):
+        # RFC 6238 Appendix B public test keys, never real accounts.
+        vectors=[("SHA1",b"12345678901234567890",[94287082,7081804,14050471,89005924,69279037,65353130]),
+                 ("SHA256",b"12345678901234567890123456789012",[46119246,68084774,67062674,91819424,90698825,77737706]),
+                 ("SHA512",b"1234567890123456789012345678901234567890123456789012345678901234",[90693936,25091201,99943326,93441116,38618901,47863826])]
+        for algo,key,expected in vectors:
+            seed=b.base64.b32encode(key).decode()
+            uri="otpauth://totp/test?secret="+seed+"&algorithm="+algo+"&digits=8"
+            for now,code in zip([59,1111111109,1111111111,1234567890,2000000000,20000000000],expected):
+                value=b.totp_value(uri,now)
+                self.assertEqual(value["code"],str(code).zfill(8))
+                self.assertEqual(value["expires_ms"],(now//30+1)*30000)
+                self.assertNotIn(seed,repr(value))
+
+    def test_totp_period_and_validation(self):
+        seed=b.base64.b32encode(b"12345678901234567890").decode()
+        uri="otpauth://totp/test?secret="+seed
+        self.assertEqual(b.totp_value(uri+"&period=60",59)["expires_ms"],60000)
+        self.assertEqual(len(b.totp_value(uri,59)["code"]),6)
+        for invalid in ("otpauth://hotp/test?secret="+seed,uri+"&digits=5",uri+"&period=0",
+                        uri+"&algorithm=MD5",uri+"&secret=ABC", "otpauth://totp/test?secret=!!"):
+            with self.assertRaises(ValueError): b.totp_value(invalid,59)
+
+    def test_totp_does_not_refresh_gate(self):
+        seed=b.base64.b32encode(b"12345678901234567890").decode()
+        root={"item":{"id":"i","share_id":"s","content":{"title":"Dummy","content":{"Login":
+              {"password":"DUMMY_PASSWORD","totp_uri":"otpauth://totp/test?secret="+seed}}}}}
+        req={"kind":"totp","share":"s","item":"i"}
+        with patch.object(b,"secure_directory"), patch.object(b,"GATE",b.AccessGate()), \
+             patch.object(b,"cli_call",return_value=b.subprocess.CompletedProcess([],0,json.dumps(root).encode(),b"")) as cli, \
+             patch.object(b,"respond") as reply:
+            b.standard(None,req)
+            cli.assert_not_called()
+            b.GATE.open()
+            deadline=b.GATE.deadline
+            b.standard(None,req)
+            self.assertEqual(b.GATE.deadline,deadline)
+            self.assertTrue(reply.call_args.args[1]["ok"])
+            self.assertNotIn(seed,repr(reply.call_args))
+            self.assertNotIn("DUMMY_PASSWORD",repr(reply.call_args))
+            detail=b.sanitize("detail",root)
+            self.assertTrue(detail["item"]["content"]["has_totp"])
+            self.assertNotIn(seed,repr(detail))
+
+    def test_note_create_and_reveal(self):
+        body="DUMMY_NOTE\nsecond line"
+        req={"kind":"create-note","share":"s","fields":{"title":"Dummy","note":body}}
+        self.assertEqual(b.operation(req),["item","create","note","--share-id","s","--from-template","-"])
+        for form in ("Note",{"Note":{}},{"Note":None}):
+            item={"item":{"id":"i","share_id":"s","content":{"title":"Dummy","note":body,"content":form}}}
+            detail=b.sanitize("detail",item)
+            self.assertNotIn("DUMMY_NOTE",repr(detail))
+            self.assertTrue(detail["item"]["content"]["is_note"])
+            self.assertEqual(b.sanitize("reveal-note",item)["item"]["content"]["note"],body)
+        with patch.object(b,"secure_directory"), patch.object(b,"GATE",b.AccessGate()), \
+             patch.object(b,"cli_call",return_value=b.subprocess.CompletedProcess([],0,b"",b"")) as cli, \
+             patch.object(b,"respond") as reply:
+            b.standard(None,req)
+            cli.assert_not_called()
+            b.GATE.open()
+            b.standard(None,req)
+            args,payload=cli.call_args.args
+            self.assertNotIn("DUMMY_NOTE",repr(args))
+            self.assertEqual(json.loads(payload)["note"],body)
+            self.assertTrue(reply.call_args.args[1]["ok"])
+
+    def test_generator_validates_options_and_output(self):
+        fields={"mode":"random","length":24,"numbers":True,"uppercase":True,"symbols":False}
+        req={"kind":"generate","fields":fields}
+        self.assertEqual(b.operation(req),["password","generate","random","--length","24","--numbers","true","--uppercase","true","--symbols","false"])
+        for invalid in (dict(fields,length=5),dict(fields,numbers="true"),dict(fields,mode="other"),dict(fields,length=True)):
+            with self.assertRaises(ValueError): b.operation({"kind":"generate","fields":invalid})
+        dummy=b"A1"*12
+        self.assertEqual(b.generated_value(dummy+b"\n",fields),{"value":dummy.decode()})
+        with self.assertRaises(ValueError): b.generated_value(b"unexpected",fields)
+        phrase=dict(fields,mode="passphrase",length=5)
+        self.assertEqual(b.operation({"kind":"generate","fields":phrase})[:3],["password","generate","passphrase"])
+        self.assertEqual(b.generated_value(b"one-two-three-four-five\n",phrase),{"value":"one-two-three-four-five"})
+
     def test_graphical_pty_flow(self):
         if not hasattr(os, "fork"):
             self.skipTest("Unix PTY required")
