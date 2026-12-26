@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.passfish.Keyboard
+Exec=/usr/bin/harbour-passfish --keyboard-bridge

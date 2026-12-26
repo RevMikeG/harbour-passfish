@@ -82,6 +82,8 @@ Page {
             }
         }
         PullDownMenu {
+            MenuItem { text: "Disable keyboard access"; enabled: !passBackend.busy; onClicked: passBackend.disableKeyboard() }
+            MenuItem { text: "Enable keyboard access"; enabled: !passBackend.busy && passBackend.vaults.length>0; onClicked: passBackend.enableKeyboard() }
             MenuItem { text: "Sign out"; enabled: !passBackend.busy; onClicked: signOutConfirmation.execute("Signing out", function() { passBackend.signOut() }) }
             MenuItem { text: "Set session lock"; enabled: !passBackend.busy; onClicked: passBackend.createLock() }
             MenuItem { text: "Unlock session"; enabled: !passBackend.busy; onClicked: passBackend.unlock() }

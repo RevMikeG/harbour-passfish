@@ -25,6 +25,14 @@
 #include <QVariant>
 #include <QCoreApplication>
 #include <QScopedPointer>
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#include <QDBusContext>
+#include <QDBusMessage>
+#include <QDBusReply>
+#include <QElapsedTimer>
+#include <sys/stat.h>
+#include <sys/resource.h>
 
 class PassBackend : public QObject {
     Q_OBJECT
@@ -260,6 +268,15 @@ public:
         selectedShare.clear(); selectedItem.clear();
         msg="For privacy, refresh the vault list when you return."; emit changed();
     }
+    Q_INVOKABLE void enableKeyboard() {
+        if(busy()) return;
+        clearClipboard();
+        run("kbd-enable");
+    }
+    Q_INVOKABLE void disableKeyboard() {
+        if(busy()) return;
+        run("kbd-disable");
+    }
     Q_INVOKABLE void lockSession() {
         if(auth || writing()) return;
         idle.stop();
@@ -438,6 +455,14 @@ private:
                 idle.stop(); clearClipboard(); suspend(); msg=envelope.value("error").toString("Backend request failed."); emit changed(); return;
             }
             if(kind=="lock"){ msg="Session locked. Select Unlock session to continue."; emit changed(); return; }
+            if(kind=="kbd-enable"){
+                idle.stop(); clearClipboard(); suspend();
+                msg="Keyboard access enabled for this backend session. Unlock with your existing session code.";
+                emit changed(); return;
+            }
+            if(kind=="kbd-disable"){
+                msg="Keyboard access disabled."; emit changed(); return;
+            }
             if(kind=="create-alias"){
                 // Keep the current form (including any unsaved login) intact.
                 // Refresh the item list only when leaving the alias/login form.
@@ -576,8 +601,93 @@ static int terminalCommand(const char *kind) {
     return interrupted?1:0;
 }
 
+// Session-bus bridge. The only client allowed to request data is the
+// root-owned stock Maliit server running as the same normal user.
+class KeyboardBridge : public QObject, protected QDBusContext {
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface","org.passfish.Keyboard1")
+public:
+    explicit KeyboardBridge(QObject *parent=nullptr):QObject(parent){}
+public slots:
+    Q_SCRIPTABLE QString Request(const QString &request) {
+        if(!trustedCaller()) return error("Keyboard caller was not authorised.");
+        QByteArray bytes=request.toUtf8();
+        if(bytes.size()>4096) return error("Invalid keyboard request.");
+        QJsonParseError parse;
+        const QJsonDocument doc=QJsonDocument::fromJson(bytes,&parse);
+        bytes.fill(0); bytes.clear();
+        if(parse.error!=QJsonParseError::NoError || !doc.isObject()) return error("Invalid keyboard request.");
+        const QJsonObject obj=doc.object();
+        const QString kind=obj.value("kind").toString();
+        // The bridge cannot enable itself, launch authentication, edit or export.
+        if(kind!="kbd-status" && kind!="kbd-vaults" && kind!="kbd-items" &&
+           kind!="kbd-field" && kind!="kbd-unlock") return error("Unsupported keyboard request.");
+        QLocalSocket socket;
+        socket.connectToServer(QString("/run/user/%1/passfish/backend.sock").arg(static_cast<unsigned long>(getuid())));
+        if(!socket.waitForConnected(2000)) return error("Start Passfish backend first.");
+        QByteArray wire=QJsonDocument(obj).toJson(QJsonDocument::Compact)+"\n";
+        const qint64 written=socket.write(wire);
+        const bool all=written==wire.size();
+        wire.fill(0); wire.clear();
+        if(!all || (socket.bytesToWrite()>0 && !socket.waitForBytesWritten(2000)))
+            return error("Keyboard request failed.");
+        QElapsedTimer timer; timer.start();
+        QByteArray reply;
+        while(timer.elapsed()<56000){
+            if(socket.bytesAvailable()>0) reply.append(socket.readAll());
+            if(reply.size()>8*1024*1024){ reply.fill(0); return error("Keyboard reply too large."); }
+            if(reply.contains('\n')){
+                QString result=QString::fromUtf8(reply.left(reply.indexOf('\n')));
+                reply.fill(0); reply.clear(); return result;
+            }
+            if(socket.state()==QLocalSocket::UnconnectedState) break;
+            socket.waitForReadyRead(250);
+        }
+        reply.fill(0); return error("Keyboard request timed out or was interrupted.");
+    }
+private:
+    static QString error(const char *message) {
+        return QString::fromUtf8(QJsonDocument(QJsonObject{{"ok",false},{"error",QString::fromUtf8(message)}}).toJson(QJsonDocument::Compact));
+    }
+    bool trustedCaller() const {
+        if(!calledFromDBus()) return false;
+        const QString sender=message().service();
+        if(!sender.startsWith(":")) return false;
+        QDBusConnectionInterface *iface=QDBusConnection::sessionBus().interface();
+        if(!iface) return false;
+        const QDBusReply<uint> uid=iface->serviceUid(sender);
+        const QDBusReply<uint> pid=iface->servicePid(sender);
+        if(!uid.isValid() || !pid.isValid() || uid.value()!=getuid() || pid.value()==0) return false;
+        const QByteArray proc=QByteArray("/proc/")+QByteArray::number(pid.value())+"/exe";
+        char path[4096]; ssize_t n=readlink(proc.constData(),path,sizeof(path)-1);
+        if(n<=0 || n>=ssize_t(sizeof(path)-1)) return false;
+        path[n]=0;
+        // Exact paths only. An unknown installation fails closed.
+        if(std::strcmp(path,"/usr/bin/maliit-server")!=0 &&
+           std::strcmp(path,"/usr/libexec/maliit-server")!=0 &&
+           std::strcmp(path,"/usr/lib64/maliit/maliit-server")!=0) return false;
+        struct stat installed,actual;
+        return stat(path,&installed)==0 && stat(proc.constData(),&actual)==0 &&
+            S_ISREG(installed.st_mode) && installed.st_uid==0 && !(installed.st_mode&0022) &&
+            installed.st_dev==actual.st_dev && installed.st_ino==actual.st_ino;
+    }
+};
+
+static int keyboardBridgeMain(int argc,char *argv[]) {
+    QCoreApplication app(argc,argv);
+    struct rlimit limit={0,0};
+    if(setrlimit(RLIMIT_CORE,&limit)!=0 || getuid()==0) return 1;
+    KeyboardBridge bridge;
+    QDBusConnection bus=QDBusConnection::sessionBus();
+    if(!bus.isConnected() ||
+       !bus.registerObject("/org/passfish/Keyboard",&bridge,QDBusConnection::ExportScriptableSlots) ||
+       !bus.registerService("org.passfish.Keyboard")) return 1;
+    return app.exec();
+}
+
 int main(int argc,char *argv[]) {
     if(argc==2){
+        if(std::strcmp(argv[1],"--keyboard-bridge")==0) return keyboardBridgeMain(argc,argv);
         if(std::strcmp(argv[1],"--service-login")==0) return terminalCommand("login");
         if(std::strcmp(argv[1],"--service-unlock")==0) return terminalCommand("unlock");
         if(std::strcmp(argv[1],"--service-create-lock")==0) return terminalCommand("create-lock");

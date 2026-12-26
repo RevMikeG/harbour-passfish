@@ -1,6 +1,6 @@
 TEMPLATE = app
 TARGET = harbour-passfish
-QT += core gui qml quick network
+QT += core gui qml quick network dbus
 CONFIG += sailfishapp c++11
 SOURCES += src/main.cpp
 DISTFILES += qml/harbour-passfish.qml qml/pages/VaultsPage.qml qml/pages/ItemsPage.qml qml/pages/DetailPage.qml harbour-passfish.desktop rpm/harbour-passfish.spec README.md COPYING backend/service.py backend/passfish-backend.service tests/test_backend.py
@@ -15,3 +15,12 @@ backendfiles.files = backend/service.py
 backendunit.path = /usr/lib/systemd/user
 backendunit.files = backend/passfish-backend.service
 INSTALLS += backendfiles backendunit
+
+DISTFILES += keyboard/passfish.qml keyboard/PassfishKey.qml keyboard/layouts_passfish.conf keyboard/PassfishInputHandler.qml keyboard/org.passfish.Keyboard.service
+keyboardlayout.path = /usr/share/maliit/plugins/com/jolla/layouts
+keyboardlayout.files = keyboard/passfish.qml keyboard/PassfishKey.qml keyboard/layouts_passfish.conf
+keyboardhandler.path = /usr/share/maliit/plugins/com/jolla/handlers
+keyboardhandler.files = keyboard/PassfishInputHandler.qml
+keyboardbus.path = /usr/share/dbus-1/services
+keyboardbus.files = keyboard/org.passfish.Keyboard.service
+INSTALLS += keyboardlayout keyboardhandler keyboardbus

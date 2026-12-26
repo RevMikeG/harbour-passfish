@@ -295,6 +295,9 @@ class AccessGate:
         self.deadline = None
 
 GATE = AccessGate()
+KEYBOARD_ENABLED = False
+KEYBOARD_LAST_ATTEMPT = -1000000.0
+KEYBOARD_FIELDS = frozenset(("username","email","password","totp"))
 
 LOCKED = "Passfish is locked. Use Unlock session (or sign in for a new session)."
 
@@ -325,6 +328,9 @@ def active_login(root, req):
         return False
 
 def auth_begin(kind):
+    global KEYBOARD_ENABLED
+    if kind in ("login","logout"):
+        KEYBOARD_ENABLED = False
     GATE.close()
     if kind != "unlock":
         return None
@@ -658,6 +664,176 @@ def gui_terminal(conn, kind):
             except ChildProcessError:
                 pass
 
+def keyboard_reply(conn, data=None, error=None):
+    if error:
+        respond(conn, {"ok":False,"error":error})
+    else:
+        respond(conn, {"ok":True,"data":data or {}})
+
+def keyboard_unlock(value):
+    # One code, one official PTY challenge, no command-line arguments or retries.
+    global KEYBOARD_LAST_ATTEMPT
+    payload = auth_input({"kind":"input","value":value},"lock-code")
+    now = time.monotonic()
+    if now - KEYBOARD_LAST_ATTEMPT < 3:
+        return False, "Please wait before trying again."
+    KEYBOARD_LAST_ATTEMPT = now
+    error = auth_begin("unlock")
+    if error:
+        return False, error
+    pid, master = pty.fork()
+    if pid == 0:
+        try:
+            os.execve(str(CLI), [str(CLI),"session","unlock"], environment())
+        except OSError:
+            os._exit(127)
+    status = None
+    challenged = submitted = False
+    diagnostic = b""
+    deadline = time.monotonic()+25
+    try:
+        attrs=termios.tcgetattr(master)
+        attrs[3] &= ~termios.ECHO
+        termios.tcsetattr(master,termios.TCSANOW,attrs)
+        while time.monotonic()<deadline:
+            ready,_,_=select.select([master],[],[],0.25)
+            if ready:
+                try:
+                    chunk=os.read(master,4096)
+                except OSError as exc:
+                    if exc.errno != errno.EIO:
+                        raise
+                    break
+                if not chunk:
+                    break
+                diagnostic=(diagnostic+chunk)[-16384:]
+                if not submitted and b"Enter lock code:" in diagnostic:
+                    challenged=True
+                    offset=0
+                    while offset<len(payload):
+                        written=os.write(master,payload[offset:])
+                        if written<=0:
+                            raise OSError("PTY write failed")
+                        offset+=written
+                    submitted=True
+            found,st=os.waitpid(pid,os.WNOHANG)
+            if found==pid:
+                status=st
+                break
+        if status is None:
+            for _ in range(10):
+                found,st=os.waitpid(pid,os.WNOHANG)
+                if found==pid:
+                    status=st
+                    break
+                time.sleep(0.05)
+        if status is None:
+            return False,"Unlock timed out. Passfish remains locked."
+        return auth_finish("unlock",os.waitstatus_to_exitcode(status),challenged,submitted,diagnostic)
+    except OSError:
+        GATE.close()
+        return False,"Unlock failed. Passfish remains locked."
+    finally:
+        os.close(master)
+        if status is None:
+            try: os.killpg(pid,signal.SIGKILL)
+            except ProcessLookupError:
+                try: os.kill(pid,signal.SIGKILL)
+                except ProcessLookupError: pass
+            try: os.waitpid(pid,0)
+            except ChildProcessError: pass
+
+def keyboard_operation(conn, req):
+    global KEYBOARD_ENABLED
+    kind=req.get("kind")
+    if kind=="kbd-disable" and set(req)=={"kind"}:
+        KEYBOARD_ENABLED=False
+        keyboard_reply(conn)
+        return
+    if kind=="kbd-enable" and set(req)=={"kind"}:
+        KEYBOARD_ENABLED=False
+        if not GATE.allowed():
+            keyboard_reply(conn,error=LOCKED)
+            return
+        # Require a configured server lock; actually activate it before opting in.
+        error=auth_begin("unlock")
+        if error:
+            keyboard_reply(conn,error=error)
+            return
+        KEYBOARD_ENABLED=True
+        keyboard_reply(conn)
+        return
+    if kind=="kbd-status" and set(req)=={"kind"}:
+        keyboard_reply(conn,{"enabled":KEYBOARD_ENABLED,"unlocked":KEYBOARD_ENABLED and GATE.allowed()})
+        return
+    if not KEYBOARD_ENABLED:
+        keyboard_reply(conn,error="Enable keyboard access in Passfish first.")
+        return
+    if kind=="kbd-unlock" and set(req)=={"kind","code"}:
+        try:
+            ok,error=keyboard_unlock(req["code"])
+        except (ValueError,TypeError,UnicodeError,OSError):
+            GATE.close()
+            ok,error=False,"Invalid lock code or unlock failed."
+        keyboard_reply(conn,{"unlocked":True} if ok else None,error if not ok else None)
+        return
+    if not GATE.allowed():
+        keyboard_reply(conn,error=LOCKED)
+        return
+    try:
+        if kind=="kbd-vaults" and set(req)=={"kind"}:
+            args=operation({"kind":"vaults"})
+        elif kind=="kbd-items" and set(req)=={"kind","share"}:
+            args=operation({"kind":"items","share":req["share"]})+["--filter-type","login"]
+        elif kind=="kbd-field" and set(req)=={"kind","share","item","field"} and req["field"] in KEYBOARD_FIELDS:
+            args=operation({"kind":"detail","share":req["share"],"item":req["item"]})
+        else:
+            raise ValueError("Unsupported keyboard operation")
+    except (ValueError,TypeError):
+        keyboard_reply(conn,error="Unsupported keyboard request.")
+        return
+    try:
+        result=cli_call(args)
+        if result.returncode:
+            GATE.close()
+            keyboard_reply(conn,error=safe_error(result.stderr+result.stdout))
+            return
+        if len(result.stdout)>MAX_RESPONSE:
+            raise ValueError("Response too large")
+        root=json.loads(result.stdout)
+        if kind=="kbd-vaults":
+            data=sanitize("vaults",root)
+        elif kind=="kbd-items":
+            data={"items":[subset(i,("id","share_id","title")) for i in root["items"]
+                           if i["share_id"]==req["share"] and str(i["item_type"]).lower()=="login"
+                           and str(i.get("state","")).lower()=="active"]}
+        else:
+            if not active_login(root,req):
+                raise ValueError("Not active login")
+            login=root["item"]["content"]["content"]["Login"]
+            key=req["field"]
+            if key=="totp":
+                otp=totp_value(login.get("totp_uri"))
+                data={"value":otp["code"],"expires_ms":otp["expires_ms"]}
+            else:
+                value=login.get(key)
+                if not isinstance(value,str) or not value or len(value.encode("utf-8"))>8192:
+                    raise ValueError("No field")
+                # Never commit newlines/control characters which could submit a form.
+                if any(ord(c)<32 or ord(c)==127 for c in value):
+                    raise ValueError("Unsafe input")
+                data={"value":value}
+        if not GATE.allowed():
+            keyboard_reply(conn,error=LOCKED)
+            return
+        GATE.open()
+        keyboard_reply(conn,data)
+    except (OSError,subprocess.TimeoutExpired):
+        GATE.close()
+        keyboard_reply(conn,error="Keyboard request failed; unlock again.")
+    except (ValueError,TypeError,AttributeError,KeyError,UnicodeError):
+        keyboard_reply(conn,error="Requested login field is unavailable or unsupported.")
+
 def main():
     if UID == 0:
         raise RuntimeError("Must run as normal user")
@@ -697,7 +873,9 @@ def main():
                             respond(conn, {"ok": False, "error": "Unauthorized backend client."})
                             continue
                         req = request(conn)
-                        if req.get("kind") in GUI_ACTIONS and set(req) == {"kind"}:
+                        if isinstance(req.get("kind"),str) and req["kind"].startswith("kbd-"):
+                            keyboard_operation(conn,req)
+                        elif req.get("kind") in GUI_ACTIONS and set(req) == {"kind"}:
                             gui_terminal(conn, req["kind"])
                         elif req.get("kind") in INTERACTIVE and set(req) == {"kind"}:
                             terminal(conn, req["kind"])

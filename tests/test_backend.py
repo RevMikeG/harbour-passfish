@@ -354,6 +354,103 @@ class BackendTests(unittest.TestCase):
                 self.assertEqual(cli.call_count,1)
                 self.assertEqual(reply.call_args.args[1],{"ok":True,"data":{}})
 
+    def test_keyboard_opt_in_requires_unlocked_gate_and_real_lock(self):
+        with patch.object(b,"GATE",b.AccessGate()), patch.object(b,"KEYBOARD_ENABLED",False), \
+             patch.object(b,"cli_call",return_value=b.subprocess.CompletedProcess([],0,b"",b"")) as cli, \
+             patch.object(b,"respond") as reply:
+            b.keyboard_operation(None,{"kind":"kbd-enable"})
+            self.assertFalse(reply.call_args.args[1]["ok"])
+            cli.assert_not_called()
+            b.GATE.open()
+            b.keyboard_operation(None,{"kind":"kbd-enable"})
+            self.assertTrue(reply.call_args.args[1]["ok"])
+            cli.assert_called_once_with(["session","lock"])
+            self.assertTrue(b.KEYBOARD_ENABLED)
+            self.assertFalse(b.GATE.allowed())
+            b.keyboard_operation(None,{"kind":"kbd-disable"})
+            self.assertFalse(b.KEYBOARD_ENABLED)
+
+    def test_keyboard_failed_lock_never_enables_access(self):
+        with patch.object(b,"GATE",b.AccessGate()), patch.object(b,"KEYBOARD_ENABLED",False), \
+             patch.object(b,"cli_call",return_value=b.subprocess.CompletedProcess([],1,b"",b"session has no lock")), \
+             patch.object(b,"respond") as reply:
+            b.GATE.open()
+            b.keyboard_operation(None,{"kind":"kbd-enable"})
+            self.assertFalse(reply.call_args.args[1]["ok"])
+            self.assertFalse(b.KEYBOARD_ENABLED)
+            self.assertFalse(b.GATE.allowed())
+
+    def test_keyboard_reads_require_opt_in_and_unlocked_gate(self):
+        with patch.object(b,"GATE",b.AccessGate()), patch.object(b,"KEYBOARD_ENABLED",False), \
+             patch.object(b,"cli_call") as cli, patch.object(b,"respond") as reply:
+            b.GATE.open()
+            b.keyboard_operation(None,{"kind":"kbd-vaults"})
+            self.assertFalse(reply.call_args.args[1]["ok"])
+            b.KEYBOARD_ENABLED=True
+            b.GATE.close()
+            b.keyboard_operation(None,{"kind":"kbd-vaults"})
+            self.assertFalse(reply.call_args.args[1]["ok"])
+            cli.assert_not_called()
+
+    def test_keyboard_list_contains_only_active_logins_and_metadata(self):
+        entries=[{"id":"i","share_id":"s","title":"Test","item_type":"login","state":"active","password":"DUMMY_SECRET"},
+                 {"id":"j","share_id":"s","title":"Note","item_type":"note","state":"active"},
+                 {"id":"k","share_id":"s","title":"Trashed","item_type":"login","state":"trashed"},
+                 {"id":"l","share_id":"other","title":"Other","item_type":"login","state":"active"}]
+        raw=json.dumps({"items":entries}).encode()
+        with patch.object(b,"GATE",b.AccessGate()), patch.object(b,"KEYBOARD_ENABLED",True), \
+             patch.object(b,"cli_call",return_value=b.subprocess.CompletedProcess([],0,raw,b"")) as cli, \
+             patch.object(b,"respond") as reply:
+            b.GATE.open()
+            b.keyboard_operation(None,{"kind":"kbd-items","share":"s"})
+            self.assertEqual(reply.call_args.args[1],{"ok":True,"data":{"items":[{"id":"i","share_id":"s","title":"Test"}]}})
+            self.assertEqual(cli.call_args.args[0][-2:],["--filter-type","login"])
+
+    def test_keyboard_field_is_single_value_from_active_login_only(self):
+        login={"username":"dummy","email":"dummy@example.invalid","password":"DUMMY_PASSWORD","totp_uri":"DUMMY_SEED"}
+        item={"id":"i","share_id":"s","state":"active","content":{"note":"DUMMY_NOTE","content":{"Login":login}}}
+        req={"kind":"kbd-field","share":"s","item":"i","field":"username"}
+        with patch.object(b,"GATE",b.AccessGate()), patch.object(b,"KEYBOARD_ENABLED",True), \
+             patch.object(b,"cli_call",side_effect=lambda *a:b.subprocess.CompletedProcess([],0,json.dumps({"item":item}).encode(),b"")), \
+             patch.object(b,"respond") as reply:
+            b.GATE.open()
+            b.keyboard_operation(None,req)
+            self.assertEqual(reply.call_args.args[1],{"ok":True,"data":{"value":"dummy"}})
+            b.keyboard_operation(None,dict(req,field="password"))
+            self.assertEqual(reply.call_args.args[1],{"ok":True,"data":{"value":"DUMMY_PASSWORD"}})
+            for variant in (dict(req,item="wrong"),dict(req,share="wrong"),dict(req,field="totp_uri")):
+                b.keyboard_operation(None,variant)
+                self.assertFalse(reply.call_args.args[1]["ok"])
+            login["password"]="DUMMY\nCOMMAND"
+            b.keyboard_operation(None,dict(req,field="password"))
+            self.assertFalse(reply.call_args.args[1]["ok"])
+            item["state"]="trashed"
+            b.keyboard_operation(None,req)
+            self.assertFalse(reply.call_args.args[1]["ok"])
+
+    def test_keyboard_unlock_requires_actual_prompt(self):
+        with tempfile.TemporaryDirectory() as folder:
+            fake=pathlib.Path(folder)/"fake-cli"
+            fake.write_text("#!/usr/bin/env python3\nimport getpass,sys\n"
+                            "if sys.argv[-1]=='lock': raise SystemExit(0)\n"
+                            "value=getpass.getpass('Enter lock code: ')\n"
+                            "raise SystemExit(0 if value=='DUMMY_CODE' else 1)\n")
+            fake.chmod(0o700)
+            with patch.object(b,"CLI",fake), patch.object(b,"GATE",b.AccessGate()), \
+                 patch.object(b,"KEYBOARD_LAST_ATTEMPT",-1000000):
+                ok,error=b.keyboard_unlock("DUMMY_CODE")
+                self.assertTrue(ok,error)
+                self.assertTrue(b.GATE.allowed())
+                b.KEYBOARD_LAST_ATTEMPT=-1000000
+                ok,error=b.keyboard_unlock("WRONG")
+                self.assertFalse(ok)
+                self.assertFalse(b.GATE.allowed())
+                fake.write_text("#!/bin/sh\nexit 0\n")
+                b.KEYBOARD_LAST_ATTEMPT=-1000000
+                ok,error=b.keyboard_unlock("DUMMY_CODE")
+                self.assertFalse(ok)
+                self.assertFalse(b.GATE.allowed())
+
     def test_graphical_pty_flow(self):
         if not hasattr(os, "fork"):
             self.skipTest("Unix PTY required")

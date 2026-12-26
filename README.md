@@ -1,4 +1,4 @@
-# Passfish 0.5.1 — private development preview
+# Passfish 0.6.0 — private development preview
 
 Unofficial native Sailfish OS client for Proton Pass using separately installed official Pass CLI.
 Not affiliated with Proton. GPL-3.0-or-later.
@@ -141,8 +141,7 @@ This is NOT a security-audited password manager. Same-user executable checks are
 depth, not a complete boundary against compromised processes of the same UID. The development
 CLI binary is user-installed. Sailjail remains disabled for this preview; Qt and the CLI's
 process memory cannot be guaranteed zeroised. No credentials or session files belong in Git.
-Automatic backend start, production sandboxing, secure persistent storage, and keyboard
-integration are future work. Graphical login uses the official CLI's PTY; only a validated Proton account URL and known prompts are exposed. Unknown prompt text is never displayed; use the terminal command if the graphical flow cannot interpret a prompt. Only test with disposable login entries for now.
+Production sandboxing and security review remain future work. Graphical login uses the official CLI's PTY; only a validated Proton account URL and known prompts are exposed. Unknown prompt text is never displayed; use the terminal command if the graphical flow cannot interpret a prompt. Only test with disposable login entries for now.
 
 ## Test
 
@@ -157,3 +156,43 @@ For 0.3.0 device testing, use a disposable entry: create, reveal, rename, verify
 For 0.4.0 device testing, use a disposable login and note: generate a random password and passphrase; create and reveal the note; verify a primary TOTP code against another client at rollover; verify clipboard paste, clearing and preservation of unrelated replacement text; verify session lock.
 
 For 0.5.0 device testing: open an existing alias, copy it, start a login from it, create a disposable alias directly, create one from a new login draft, confirm the aliases in the official client, and verify forwarding using a harmless test email.
+
+
+## 0.6.0: Passfish keyboard (private development preview)
+
+The keyboard is a separate, manually selected Sailfish Maliit layout, inspired by
+[keepass-kbd](https://github.com/solboki/keepass-kbd). No stock keyboard files are replaced.
+Install the RPM, restart the user backend and Maliit, and enable Passfish in
+Settings > Text input > Keyboards, alongside your usual keyboard.
+
+In Passfish, configure a Proton session lock if you have not already done so,
+unlock and load your vaults, then select **Enable keyboard access** from the
+Vaults pulley menu. This activates the real Proton session lock and clears the
+app's displayed data. In a disposable login form, switch to Passfish, enter
+the existing session code using the mini keyboard, choose a vault and login
+(search is local to the selected vault), then choose one field. Confirm the
+destination and tap Insert; ABC returns to the normal keyboard.
+
+- Inserts username, email, password, or the primary TOTP individually using
+  Maliit's input method, without copying to the system clipboard or submitting a form.
+- Passwords require a masked/sensitive destination as reported by the input method.
+- Confirmation expires after ten seconds or TOTP rollover, whichever is earlier.
+  Layout changes, keyboard deactivation and reported input changes clear pending values.
+- Keyboard access defaults off and does not persist across backend restarts or login/logout.
+  Disable it from the Vaults pulley. The existing five-minute inactivity gate applies.
+- A D-Bus bridge checks the caller UID/PID and root-owned Maliit executable identity
+  before forwarding only keyboard operations to the existing private backend socket.
+  A keyboard cannot enable its own access. This is defence in depth, not a security
+  boundary against another compromised process or QML layout running as the same user.
+- The mini keyboard supports printable ASCII lock codes/search. Other codes can be
+  entered in the main app. There is no verified website/app matching; manually verify
+  the destination. Android compatibility and device-specific Maliit paths need testing.
+  Use only synthetic test entries until the complete flow and security are reviewed.
+
+If the keyboard says the caller is not authorised, report the executable path
+(not your session code): `pid=$(systemctl --user show -p MainPID --value maliit-server); readlink /proc/$pid/exe`.
+Do not loosen the allowlist or socket permissions.
+
+Device tests: verify layout selection, unlock with wrong and correct dummy codes,
+search, insert each field, reject password into a non-sensitive input, cancel/expire
+confirmation, switch keyboard, lock, disable access and restart the backend.
