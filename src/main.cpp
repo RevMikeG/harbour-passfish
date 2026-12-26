@@ -623,7 +623,7 @@ public slots:
         const QString kind=obj.value("kind").toString();
         // The bridge cannot enable itself, launch authentication, edit or export.
         if(kind!="kbd-status" && kind!="kbd-vaults" && kind!="kbd-items" &&
-           kind!="kbd-field" && kind!="kbd-unlock" && kind!="kbd-recent") return error("Unsupported keyboard request.");
+           kind!="kbd-field" && kind!="kbd-unlock" && kind!="kbd-recent" && kind!="kbd-site" && kind!="kbd-match-site") return error("Unsupported keyboard request.");
         QLocalSocket socket;
         socket.connectToServer(QString("/run/user/%1/passfish/backend.sock").arg(static_cast<unsigned long>(getuid())));
         if(!socket.waitForConnected(2000)) return error("Start Passfish backend first.");

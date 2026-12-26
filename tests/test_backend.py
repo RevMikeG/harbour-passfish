@@ -428,6 +428,70 @@ class BackendTests(unittest.TestCase):
             b.keyboard_operation(None,req)
             self.assertFalse(reply.call_args.args[1]["ok"])
 
+    def test_web_origin_exact_scheme_host_port_and_no_paths(self):
+        self.assertEqual(b.web_origin("https://EXAMPLE.com:443/login?key=DUMMY#test"),"https://example.com")
+        self.assertEqual(b.web_origin("https://example.com:8443"),"https://example.com:8443")
+        self.assertEqual(b.web_origin("http://example.com:80"),"http://example.com")
+        self.assertEqual(b.web_origin("https://[2001:db8::1]:443/path"),"https://[2001:db8::1]")
+        for value in ("https://example.com@evil.test","file:///tmp/x","https://example.com:0",
+                      "https://example.com\n","https://example.com\\evil.test","https://x..test","https://example.com:bad"):
+            self.assertEqual(b.web_origin(value),"")
+        self.assertEqual(b.url_field_origins(b'["https://example.com/path","https://example.org"]'),
+                         {"https://example.com","https://example.org"})
+        self.assertEqual(b.url_field_origins(b'{"password":"DUMMY","url":"https://example.com"}'),set())
+        self.assertNotIn("https://example.com",b.url_field_origins(b"https://example.com.evil.test"))
+
+    def test_saved_browser_origin_only_active_tab(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=pathlib.Path(folder)/"test.sqlite"
+            with b.sqlite3.connect(path) as conn:
+                conn.executescript("""
+                    CREATE TABLE settings(name,value);
+                    CREATE TABLE tab(tab_id,tab_history_id);
+                    CREATE TABLE tab_history(id,link_id);
+                    CREATE TABLE link(link_id,url);
+                    INSERT INTO settings VALUES ('activeTabId','2');
+                    INSERT INTO tab VALUES (1,10),(2,20);
+                    INSERT INTO tab_history VALUES (10,100),(20,200);
+                    INSERT INTO link VALUES (100,'https://other.test'),(200,'https://example.com/a?DUMMY');
+                """)
+            self.assertEqual(b.saved_browser_origin(path),"https://example.com")
+            self.assertEqual(b.saved_browser_origin(pathlib.Path(folder)/"absent.sqlite"),"")
+            with b.sqlite3.connect(path) as conn:
+                conn.execute("UPDATE settings SET value='1'")
+            self.assertEqual(b.saved_browser_origin(path),"https://other.test")
+
+    def test_keyboard_site_matching_is_gated_and_url_field_only(self):
+        req={"kind":"kbd-match-site","share":"s","item":"i","origin":"https://example.com"}
+        with patch.object(b,"GATE",b.AccessGate()), patch.object(b,"KEYBOARD_ENABLED",False), \
+             patch.object(b,"saved_browser_origin",return_value="https://example.com") as site, \
+             patch.object(b,"cli_call",return_value=b.subprocess.CompletedProcess([],0,b"https://example.com/login\n",b"")) as cli, \
+             patch.object(b,"respond") as reply:
+            b.GATE.open()
+            b.keyboard_operation(None,req)
+            cli.assert_not_called()
+            site.assert_not_called()
+            b.KEYBOARD_ENABLED=True
+            b.GATE.close()
+            b.keyboard_operation(None,{"kind":"kbd-site"})
+            self.assertFalse(reply.call_args.args[1]["ok"])
+            site.assert_not_called()
+            b.GATE.open()
+            b.keyboard_operation(None,{"kind":"kbd-site"})
+            self.assertEqual(reply.call_args.args[1],{"ok":True,"data":{"origin":"https://example.com"}})
+            b.keyboard_operation(None,dict(req,origin="https://example.org"))
+            self.assertFalse(reply.call_args.args[1]["ok"])
+            cli.assert_not_called()
+            b.keyboard_operation(None,req)
+            cli.assert_called_once_with(["item","view","--share-id","s","--item-id","i","--field","url","--output","human"])
+            self.assertEqual(reply.call_args.args[1],{"ok":True,"data":{"match":True,"available":True}})
+            cli.return_value=b.subprocess.CompletedProcess([],0,b"https://example.com.evil.test",b"")
+            b.keyboard_operation(None,req)
+            self.assertEqual(reply.call_args.args[1],{"ok":True,"data":{"match":False,"available":True}})
+            site.side_effect=["https://example.com","https://other.test"]
+            b.keyboard_operation(None,req)
+            self.assertFalse(reply.call_args.args[1]["ok"])
+
     def test_keyboard_recents_are_bounded_and_cleared_by_lock(self):
         now=[1]
         gate=b.AccessGate(clock=lambda:now[0],timeout=10)

@@ -15,6 +15,7 @@ import re
 import select
 import signal
 import socket
+import sqlite3
 import stat
 import struct
 import subprocess
@@ -750,6 +751,70 @@ def keyboard_unlock(value):
             try: os.waitpid(pid,0)
             except ChildProcessError: pass
 
+def web_origin(value):
+    """Strict HTTP(S) scheme/host/effective port only; never return paths."""
+    if not isinstance(value,str) or not value or len(value)>8192:
+        return ""
+    if any(ord(c)<=32 or ord(c)==127 for c in value) or "\\" in value:
+        return ""
+    try:
+        u=urlsplit(value)
+        if u.scheme not in ("https","http") or not u.hostname or u.username is not None or u.password is not None:
+            return ""
+        host=u.hostname.encode("idna").decode("ascii").lower()
+        if ":" in host:
+            import ipaddress
+            host="["+str(ipaddress.IPv6Address(host))+"]"
+        elif not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?", host) or ".." in host:
+            return ""
+        port=u.port
+        if port==0:
+            return ""
+        default=443 if u.scheme=="https" else 80
+        return u.scheme+"://"+host+(":"+str(port) if port is not None and port!=default else "")
+    except (ValueError,UnicodeError):
+        return ""
+
+def saved_browser_origin(path=None):
+    # Read just the saved active tab; private tabs can be absent and data can lag.
+    # No privilege change, full URL disclosure or persistent browser history.
+    path=path or Path.home()/".local/share/org.sailfishos/browser/sailfish-browser.sqlite"
+    try:
+        if not path.is_file() or path.is_symlink():
+            return ""
+        con=sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=0.5)
+        try:
+            con.execute("PRAGMA query_only=ON")
+            row=con.execute("""SELECT l.url FROM settings s
+                JOIN tab t ON t.tab_id=CAST(s.value AS INTEGER)
+                JOIN tab_history h ON h.id=t.tab_history_id
+                JOIN link l ON l.link_id=h.link_id
+                WHERE s.name='activeTabId' LIMIT 1""").fetchone()
+            return web_origin(row[0]) if row else ""
+        finally:
+            con.close()
+    except (OSError,sqlite3.Error,ValueError):
+        return ""
+
+def url_field_origins(raw):
+    # Official CLI single field output; only accept bare URL values or a
+    # JSON string/list of strings. Never inspect unrelated full item fields.
+    if len(raw)>32768:
+        return set()
+    try:
+        text=raw.decode("utf-8").strip()
+    except UnicodeError:
+        return set()
+    try:
+        decoded=json.loads(text)
+    except ValueError:
+        decoded=text.splitlines()
+    if isinstance(decoded,str):
+        decoded=[decoded]
+    if not isinstance(decoded,list) or len(decoded)>50:
+        return set()
+    return {origin for value in decoded if (origin:=web_origin(value))}
+
 def keyboard_operation(conn, req):
     global KEYBOARD_ENABLED
     kind=req.get("kind")
@@ -787,6 +852,40 @@ def keyboard_operation(conn, req):
         return
     if not GATE.allowed():
         keyboard_reply(conn,error=LOCKED)
+        return
+    if kind=="kbd-site" and set(req)=={"kind"}:
+        keyboard_reply(conn,{"origin":saved_browser_origin()})
+        return
+    if kind=="kbd-match-site" and set(req)=={"kind","share","item","origin"}:
+        try:
+            share=identifier(req["share"])
+            item=identifier(req["item"])
+            origin=web_origin(req["origin"])
+            if not origin or origin!=req["origin"] or origin!=saved_browser_origin():
+                keyboard_reply(conn,error="Saved browser tab changed or is unavailable.")
+                return
+            # The CLI resolves only the standard URL field; never fetch all
+            # login passwords or notes for website matching.
+            result=cli_call(["item","view","--share-id",share,"--item-id",item,
+                             "--field","url","--output","human"])
+            if not GATE.allowed():
+                keyboard_reply(conn,error=LOCKED)
+                return
+            if origin!=saved_browser_origin():
+                keyboard_reply(conn,error="Saved browser tab changed or is unavailable.")
+                return
+            if result.returncode:
+                low=(result.stderr+result.stdout).lower()
+                if any(msg in low for msg in (b"session is locked",b"no session",b"authenticated client")):
+                    GATE.close()
+                    keyboard_reply(conn,error=LOCKED)
+                    return
+                keyboard_reply(conn,{"match":False,"available":False})
+                return
+            urls=url_field_origins(result.stdout)
+            keyboard_reply(conn,{"match":origin in urls,"available":bool(urls)})
+        except (ValueError,TypeError,UnicodeError,OSError,subprocess.TimeoutExpired):
+            keyboard_reply(conn,error="Website check failed. Search manually.")
         return
     if kind=="kbd-recent" and set(req)=={"kind"}:
         # Return only references; no persistent history or secret material.

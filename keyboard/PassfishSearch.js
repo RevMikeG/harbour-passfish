@@ -27,7 +27,23 @@ function recentIndex(entry,recent) {
     return 100000
 }
 
-function results(entries, query, hint, recent) {
+function containsRef(items,entry) {
+    return recentIndex(entry,items || [])<100000
+}
+function isNativeBrowser(id) {
+    return /^(?:sailfish-browser|org\.sailfishos\.browser|org\.sailfishos\.browser\.ui)(?:\.desktop)?$/.test(String(id || ""))
+}
+function siteCandidates(entries,origin,checked) {
+    var host=String(origin || "").replace(/^https?:\/\//,"").split(":")[0]
+    var labels=host.split(".").filter(function(s){return s.length>=3 && !/^(www|com|org|net|gov|edu|app)$/.test(s)})
+    function score(entry){
+        var title=String(entry.title || "").toLowerCase()
+        for(var i=0;i<labels.length;i++) if(title.indexOf(labels[i])>=0) return 1
+        return 0
+    }
+    return entries.filter(function(e){return !containsRef(checked,e)}).sort(function(a,b){return score(b)-score(a)})
+}
+function results(entries, query, hint, recent, siteMatches) {
     var q=String(query || "").toLowerCase().trim()
     var terms=q.split(/\s+/)
     return entries.filter(function(e){
@@ -35,6 +51,8 @@ function results(entries, query, hint, recent) {
         for(var i=0;i<terms.length;i++) if(hay.indexOf(terms[i])<0) return false
         return true
     }).sort(function(a,b){
+        var am=containsRef(siteMatches,a)?1:0,bm=containsRef(siteMatches,b)?1:0
+        if(am!==bm) return bm-am
         var aScore=suggested(a,hint)?1:0, bScore=suggested(b,hint)?1:0
         if(aScore!==bScore) return bScore-aScore
         var ar=recentIndex(a,recent), br=recentIndex(b,recent)

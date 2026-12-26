@@ -35,6 +35,14 @@ KeyboardLayout {
     property bool loadingAll: false
     property int vaultLimit: 40
     property string captureApp: ""
+    property string captureSite: ""
+    property string siteOrigin: ""
+    property var siteMatches: []
+    property var siteChecked: []
+    property var siteQueue: []
+    property bool scanningSite: false
+    property bool stopSite: false
+    property int siteScanIndex: 0
     property string query: ""
     property string typedCode: ""
     property bool shifted: false
@@ -42,18 +50,19 @@ KeyboardLayout {
     property string pendingValue: ""
     property string pendingField: ""
     property double pendingDeadline: 0
-    property var filtered: Search.results(entries,query,suggestionHint,recent)
+    property var filtered: Search.results(entries,query,suggestionHint,recent,siteMatches)
     readonly property string keyboardChars: symbols ? "!@#$%^&*()-_=+[]{};:'\",.<>/?\\|~`" :
                                                   (shifted ? "1234567890QWERTYUIOPASDFGHJKLZXCVBNM" : "1234567890qwertyuiopasdfghjklzxcvbnm")
 
     function clearPending() {
-        pendingValue=""; pendingField=""; pendingDeadline=0; captureApp=""
+        pendingValue=""; pendingField=""; pendingDeadline=0; captureApp=""; captureSite=""
     }
     function resetPicker() {
         generation++; requestBusy=false
         clearPending(); typedCode=""; query=""; chosen=null; shareId=""
         contextGeneration++; vaults=[]; entries=[]; recent=[]; foregroundId=""
-        allVaults=false; vaultLoadIndex=0; stopLoading=false; loadingAll=false; shifted=false; symbols=false
+        allVaults=false; vaultLoadIndex=0; stopLoading=false; loadingAll=false; shifted=false
+        clearSite(); symbols=false
         mode="offline"; statusText="Select Refresh to connect."
     }
     function invalidateFill() {
@@ -75,6 +84,8 @@ KeyboardLayout {
             if(!answer || answer.ok!==true) {
                 root.clearPending()
                 if(root.loadingAll) root.loadingAll=false
+                if(root.scanningSite) { root.scanningSite=false; root.siteQueue=[] }
+                if(req.kind==="kbd-match-site") root.clearSite()
                 root.statusText=answer && answer.error ? String(answer.error) : "Request failed."
                 if(root.statusText.indexOf("locked")>=0 || root.statusText.indexOf("lock code")>=0 ||
                    root.statusText.indexOf("Enable keyboard access")>=0) {
@@ -97,6 +108,7 @@ KeyboardLayout {
         }, function() {
             if(ticket!==root.generation || !root.layoutReady) return
             root.requestBusy=false; root.clearPending(); root.loadingAll=false
+            if(root.scanningSite || req.kind==="kbd-site" || req.kind==="kbd-match-site") root.clearSite()
             if(req.kind==="kbd-status") root.resetPicker()
             root.statusText="Passfish bridge unavailable. Refresh or check Passfish."
         })
@@ -110,7 +122,10 @@ KeyboardLayout {
     function refreshContext() {
         var ticket=++contextGeneration
         resolveApp(function(id){
-            if(ticket===contextGeneration && layoutReady) foregroundId=id
+            if(ticket===contextGeneration && layoutReady) {
+                foregroundId=id
+                if(mode==="entries" && entries.length && !requestBusy && !siteOrigin.length) detectNativeSite()
+            }
         })
     }
     function refresh() {
@@ -123,7 +138,51 @@ KeyboardLayout {
             openVaults()
         })
     }
+    function clearSite() {
+        siteOrigin=""; siteMatches=[]; siteChecked=[]; siteQueue=[]
+        scanningSite=false; stopSite=false; siteScanIndex=0
+    }
+    function detectSite(callback) {
+        callBackend({"kind":"kbd-site"},function(d){
+            var origin=String(d.origin || "")
+            if(origin!==siteOrigin) { clearSite(); siteOrigin=origin }
+            if(callback) callback()
+        })
+    }
+    function detectNativeSite() {
+        if(Search.isNativeBrowser(foregroundId) && !requestBusy) {
+            var old=statusText
+            detectSite(function(){statusText=old})
+        }
+    }
+    function checkSite() {
+        if(requestBusy || mode!=="entries") return
+        detectSite(function(){
+            if(!siteOrigin.length) { statusText="No saved website. Search manually."; return }
+            siteQueue=Search.siteCandidates(filtered,siteOrigin,siteChecked).slice(0,60)
+            if(!siteQueue.length) { statusText="No unchecked logins. Change search or refresh."; return }
+            scanningSite=true; stopSite=false; siteScanIndex=0
+            checkNextSite()
+        })
+    }
+    function checkNextSite() {
+        if(!layoutReady || !scanningSite || mode!=="entries") return
+        if(stopSite || siteScanIndex>=siteQueue.length) {
+            scanningSite=false; siteQueue=[]
+            statusText=siteMatches.length+" URL matches; "+siteChecked.length+" checked. Check URLs for more."
+            return
+        }
+        var e=siteQueue[siteScanIndex]
+        callBackend({"kind":"kbd-match-site","share":String(e.share_id),"item":String(e.id),"origin":siteOrigin},function(d){
+            siteChecked=siteChecked.concat([{id:e.id,share_id:e.share_id}])
+            if(d.match===true) siteMatches=siteMatches.concat([{id:e.id,share_id:e.share_id}])
+            siteScanIndex++
+            checkNextSite()
+        })
+        statusText="Checking URL "+(siteScanIndex+1)+" of "+siteQueue.length+"…"
+    }
     function openVaults() {
+        clearSite()
         clearPending(); chosen=null; query=""; shareId=""; entries=[]; allVaults=false; mode="vaults"
         callBackend({"kind":"kbd-vaults"},function(d) {
             vaults=d.vaults || []
@@ -140,14 +199,15 @@ KeyboardLayout {
         entries=entries.concat(added).slice(0,10000)
     }
     function openEntries(v) {
-        clearPending(); chosen=null; query=""; shareId=String(v.share_id); mode="entries"; entries=[]; allVaults=false
+        clearSite(); clearPending(); chosen=null; query=""; shareId=String(v.share_id); mode="entries"; entries=[]; allVaults=false
         callBackend({"kind":"kbd-items","share":shareId},function(d) {
             addEntries(d.items || [],v)
             if(!entries.length) statusText="No logins in this vault."
+            else detectNativeSite()
         })
     }
     function openAll() {
-        clearPending(); chosen=null; query=""; shareId=""; mode="entries"; entries=[]
+        clearSite(); clearPending(); chosen=null; query=""; shareId=""; mode="entries"; entries=[]
         allVaults=true; vaultLoadIndex=0; stopLoading=false; loadingAll=true
         loadNextVault()
     }
@@ -158,6 +218,7 @@ KeyboardLayout {
             loadingAll=false
             statusText=(vaultLoadIndex<vaults.length || entries.length>=10000) ?
                 "Result limit reached. Search or choose a vault." : (entries.length ? "" : "No logins.")
+            if(entries.length) detectNativeSite()
             return
         }
         var v=vaults[vaultLoadIndex]
@@ -181,6 +242,7 @@ KeyboardLayout {
             statusText="Focus a masked password field first."; return
         }
         clearPending(); pendingField=field; captureApp=foregroundId
+        if(Search.isNativeBrowser(foregroundId) || Search.containsRef(siteMatches,chosen)) captureSite=siteOrigin
         callBackend({"kind":"kbd-field","share":String(chosen.share_id),"item":String(chosen.id),"field":field},function(d) {
             if(typeof d.value!=="string" || !d.value.length) { clearPending(); statusText="Field is empty."; return }
             pendingValue=d.value
@@ -215,9 +277,19 @@ KeyboardLayout {
                         clearPending(); mode="fields"; statusText="Foreground app changed or is unknown. Fetch again."
                         return
                     }
-                    commitPending()
+                    confirmSite()
                 })
-            } else commitPending()
+            } else confirmSite()
+        })
+    }
+    function confirmSite() {
+        if(!captureSite.length) { commitPending(); return }
+        callBackend({"kind":"kbd-site"},function(d){
+            if(d.origin!==captureSite) {
+                clearPending(); clearSite(); mode="fields"; statusText="Saved tab changed. Check destination again."
+                return
+            }
+            commitPending()
         })
     }
     function commitPending() {
@@ -360,17 +432,36 @@ KeyboardLayout {
                         PassfishKey { caption:root.loadingAll ? "Stop" : "All logins"; width:(parent.width-2*Theme.paddingSmall)/3; height:parent.height; available:root.vaults.length>0 && (!root.requestBusy || root.loadingAll); onTapped:if(root.loadingAll) root.stopLoading=true; else root.openAll() }
                         PassfishKey { caption:root.query.length ? "Search: "+root.query : "Search"; width:(parent.width-2*Theme.paddingSmall)/3; height:parent.height; available:!root.requestBusy && root.mode==="entries"; onTapped:root.mode="search" }
                     }
+                    Row {
+                        width:parent.width; height:root.unit*0.65
+                        spacing:Theme.paddingSmall
+                        visible:root.mode==="entries"
+                        Label {
+                            width:parent.width*0.62-Theme.paddingSmall; height:parent.height
+                            text:root.siteOrigin.length ? "Saved tab: "+root.siteOrigin : "Website hint (not verified)"
+                            font.pixelSize:Theme.fontSizeExtraSmall
+                            textFormat:Text.PlainText; truncationMode:TruncationMode.Fade
+                            verticalAlignment:Text.AlignVCenter
+                        }
+                        PassfishKey {
+                            caption:root.scanningSite ? "Stop" : "Check URLs"
+                            width:parent.width*0.38; height:parent.height
+                            available:root.entries.length>0 && (!root.requestBusy || root.scanningSite)
+                            onTapped:if(root.scanningSite) root.stopSite=true; else root.checkSite()
+                        }
+                    }
                     ListView {
                         id: picker
                         width:parent.width
-                        height:Math.max(0,parent.height-root.unit*0.65-Theme.paddingSmall)
+                        height:Math.max(0,parent.height-root.unit*0.65-Theme.paddingSmall-(root.mode==="entries" ? root.unit*0.65+Theme.paddingSmall : 0))
                         clip:true
                         model:root.mode==="vaults" ? root.vaults : root.filtered
                         delegate: PassfishKey {
                             width:picker.width
                             height:root.unit*0.8
                             caption:root.mode==="vaults" ? String(modelData.name || "") :
-                                (Search.suggested(modelData,root.suggestionHint) ? "Suggested: " :
+                                (Search.containsRef(root.siteMatches,modelData) ? "URL match: " :
+                                 Search.suggested(modelData,root.suggestionHint) ? "Suggested: " :
                                  (Search.recentIndex(modelData,root.recent)<100000 ? "Recent: " : "")) +
                                 String(modelData.title || "") + (root.allVaults ? " · "+String(modelData.vault_name || "") : "")
                             available:!root.requestBusy

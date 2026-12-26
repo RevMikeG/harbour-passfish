@@ -1,4 +1,4 @@
-# Passfish 0.7.0 — private development preview
+# Passfish 0.7.1 — private development preview
 
 Unofficial native Sailfish OS client for Proton Pass using separately installed official Pass CLI.
 Not affiliated with Proton. GPL-3.0-or-later.
@@ -236,3 +236,34 @@ Run `python3 tests/test_backend.py`, `node tests/test_keyboard_search.js` and th
 caller identity fixture above. Device-test all-vault search (duplicate item titles
 in two vaults), app suggestions, browser manual search, recently selected items,
 the return toggle, expiry and blocked insertion after disable/lock.
+
+
+## 0.7.1 website hints (Sailfish Browser)
+
+The native browser's user-owned SQLite database can contain its saved active tab.
+Passfish reads it in read-only mode, under the ordinary user, returning only
+scheme, hostname and effective port. Paths, queries, cookies, forms and browsing
+history are not returned. No privileged helper or browser modification is used.
+Inspired by the read-only native path in
+[HtheB/futo-keyboard-sailfish](https://github.com/HtheB/futo-keyboard-sailfish).
+
+When the compositor identifies Sailfish Browser, the saved tab hint appears in
+the login list. Select a vault or All logins, then **Check URLs**. This explicitly
+compares the CLI's standard single URL field for up to 60 loaded, currently
+filtered logins per batch (Stop ends after the current request). Exact URL origin
+matches sort first; repeat to check more. The primary URL may be the only URL
+returned by the CLI; alternative saved URLs are not guaranteed to be searched.
+No password or note is fetched for URL checks. Unavailable or unrecognised
+single-field output produces no match. The saved tab hint is rechecked before
+inserting from a matching entry, and the existing explicit confirmation remains.
+
+A saved tab is **not proof of the current website**, especially after a redirect,
+private tab, background tab or delayed database update. Do not treat URL matches
+as trusted autofill. Manual selection remains available even without a saved
+site, and Android browser origin detection is not implemented. No URL index,
+browser history or site-match state is persisted by Passfish.
+
+Device test with synthetic entries: example.com and example.org, same title
+in multiple vaults, HTTPS vs HTTP, different ports, and a lookalike host,
+then verify match ranking, stop/resume, private browsing caveat, and explicit
+field confirmation. The standard CLI URL-field output needs device validation.
