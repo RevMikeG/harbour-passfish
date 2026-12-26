@@ -330,3 +330,30 @@ No actual Proton session or encryption key is migrated by this release.
 accepts at most 31 ASCII alphanumeric characters) and prints the native error
 message for disposable probe operations. The earlier rejected name did not
 identify a valid collection. Probe commands and encryption policy are unchanged.
+
+### 0.7.3-5 stable probe process identity
+
+Some Sailfish Secrets daemon versions may identify applications by their full
+command line if executable and booster cgroup detection fail. Keep the command
+line the same for every operation, providing a dummy operation selector through
+stdin (not a password). The new collections have separate valid fixed names.
+
+    printf 'device-write\n' | /usr/bin/harbour-passfish --native-collection-probe
+    printf 'device-read\n' | /usr/bin/harbour-passfish --native-collection-probe
+
+After reboot/unlock, repeat only the read. If device-lock authentication still
+fails, separately test custom lock with relock on each access:
+
+    printf 'custom-write\n' | /usr/bin/harbour-passfish --native-collection-probe
+    printf 'custom-read\n' | /usr/bin/harbour-passfish --native-collection-probe
+
+Choose a disposable test passphrase through Sailfish's system prompt, not stdin.
+Repeat the read after reboot. Explicit cleanup uses the same command line:
+
+    printf 'device-delete\n' | /usr/bin/harbour-passfish --native-collection-probe
+    printf 'custom-delete\n' | /usr/bin/harbour-passfish --native-collection-probe
+
+Both collections use OwnerOnlyMode and the native encrypted storage plugin.
+Neither changes the original probes or any Proton session data. A successful
+test establishes storage persistence only for that invocation context;
+production application identity and authentication still need validation.

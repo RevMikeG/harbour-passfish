@@ -36,7 +36,8 @@ void fingerprint(QByteArray &data) {
 }
 }
 
-int secureProbeMain(int argc,char *argv[],const char *action,bool collection) {
+static int probeMain(int argc,char *argv[],const char *action,bool collection,
+                     bool stableIdentity,bool customLock) {
     QCoreApplication app(argc,argv);
     QCoreApplication::setApplicationName("harbour-passfish");
     struct rlimit limit={0,0};
@@ -49,7 +50,9 @@ int secureProbeMain(int argc,char *argv[],const char *action,bool collection) {
     // A fixed test-only name. No arbitrary read/write interface and no production
     // key or session material is accepted, generated or returned by this command.
     // The native SQLCipher plugin requires 1–31 ASCII alphanumeric characters.
-    const QString collectionName=QStringLiteral("PassfishNativeProbeV2");
+    const QString collectionName=customLock ? QStringLiteral("PassfishCustomProbeV3")
+        : stableIdentity ? QStringLiteral("PassfishDeviceProbeV3")
+        : QStringLiteral("PassfishNativeProbeV2");
     const QString encryptedPlugin=SecretManager::DefaultEncryptedStoragePluginName;
     const Secret::Identifier id=collection
         ? Secret::Identifier(QStringLiteral("probe"),collectionName,encryptedPlugin)
@@ -66,11 +69,15 @@ int secureProbeMain(int argc,char *argv[],const char *action,bool collection) {
             CreateCollectionRequest create;
             create.setManager(&manager);
             create.setCollectionName(collectionName);
-            create.setCollectionLockType(CreateCollectionRequest::DeviceLock);
+            create.setCollectionLockType(customLock ? CreateCollectionRequest::CustomLock
+                                                    : CreateCollectionRequest::DeviceLock);
             create.setStoragePluginName(encryptedPlugin);
             create.setEncryptionPluginName(encryptedPlugin);
             create.setAuthenticationPluginName(SecretManager::DefaultAuthenticationPluginName);
-            create.setDeviceLockUnlockSemantic(SecretManager::DeviceLockRelock);
+            if(customLock)
+                create.setCustomLockUnlockSemantic(SecretManager::CustomLockAccessRelock);
+            else
+                create.setDeviceLockUnlockSemantic(SecretManager::DeviceLockRelock);
             create.setAccessControlMode(SecretManager::OwnerOnlyMode);
             create.setUserInteractionMode(SecretManager::SystemInteraction);
             create.startRequest();
@@ -147,4 +154,26 @@ int secureProbeMain(int argc,char *argv[],const char *action,bool collection) {
         return 0;
     }
     return 1;
+}
+
+int secureProbeMain(int argc,char *argv[],const char *action,bool collection) {
+    return probeMain(argc,argv,action,collection,false,false);
+}
+
+// The daemon may identify a caller by its whole command line. Select only
+// fixed probe operations through stdin so argv is identical across calls.
+// This input is NOT a passphrase; all authentication remains system-mediated.
+int secureStableProbeMain(int argc,char *argv[]) {
+    char input[32]={0};
+    if(!std::fgets(input,sizeof(input),stdin)) return 1;
+    const size_t length=std::strlen(input);
+    if(length==0 || input[length-1]!='\n') return 1;
+    input[length-1]='\0';
+    const bool custom=std::strncmp(input,"custom-",7)==0;
+    const bool device=std::strncmp(input,"device-",7)==0;
+    if(!custom && !device) return 1;
+    const char *action=input+7;
+    if(std::strcmp(action,"write")!=0 && std::strcmp(action,"read")!=0
+       && std::strcmp(action,"delete")!=0) return 1;
+    return probeMain(argc,argv,action,true,true,custom);
 }

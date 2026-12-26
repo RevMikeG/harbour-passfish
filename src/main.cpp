@@ -717,6 +717,7 @@ static int keyboardBridgeMain(int argc,char *argv[]) {
 
 int main(int argc,char *argv[]) {
     if(argc==2){
+        if(std::strcmp(argv[1],"--native-collection-probe")==0) return secureStableProbeMain(argc,argv);
         if(std::strcmp(argv[1],"--native-storage-probe-write")==0) return secureProbeMain(argc,argv,"write");
         if(std::strcmp(argv[1],"--native-storage-probe-read")==0) return secureProbeMain(argc,argv,"read");
         if(std::strcmp(argv[1],"--native-storage-probe-delete")==0) return secureProbeMain(argc,argv,"delete");
