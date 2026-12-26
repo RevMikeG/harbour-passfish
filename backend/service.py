@@ -119,18 +119,84 @@ def respond(conn, value):
         data = b'{"ok":false,"error":"Response too large."}\n'
     conn.sendall(data)
 
+class AccessGate:
+    """Memory-only access state; fail closed after restart, lock or inactivity."""
+    def __init__(self, clock=time.monotonic, timeout=300):
+        self.clock, self.timeout = clock, timeout
+        self.deadline = None
+
+    def allowed(self):
+        if self.deadline is not None and self.clock() >= self.deadline:
+            self.close()
+        return self.deadline is not None
+
+    def open(self):
+        self.deadline = self.clock() + self.timeout
+
+    def close(self):
+        self.deadline = None
+
+GATE = AccessGate()
+
+LOCKED = "Passfish is locked. Use Unlock session (or sign in for a new session)."
+
+def safe_error(output):
+    low = output.lower()
+    if b"session already has a lock" in low:
+        return "A lock code is already configured. Select Unlock session to enter it."
+    if b"session is locked" in low:
+        return LOCKED
+    if b"session has no lock" in low or b"session does not have a lock" in low:
+        return "No lock code is configured. Set session lock first, or sign out and sign in again."
+    if b"there is no session" in low or b"requires an authenticated client" in low:
+        return "No authenticated session. Sign in to Proton Pass."
+    return "Proton Pass operation failed. Check the session and connection; use terminal recovery if needed."
+
+def cli_call(args):
+    return subprocess.run([str(CLI)] + args, env=environment(),
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, timeout=25, check=False)
+
+def auth_begin(kind):
+    GATE.close()
+    if kind != "unlock":
+        return None
+    # Proton unlock on an already-unlocked session is a successful no-op.
+    # Force the server lock before allowing a code verification attempt.
+    try:
+        result = cli_call(["session", "lock"])
+    except (OSError, subprocess.TimeoutExpired):
+        return "Could not activate the Proton session lock. Passfish remains locked."
+    if result.returncode:
+        return safe_error(result.stderr + result.stdout)
+    return None
+
+def auth_finish(kind, status, challenged, submitted, output):
+    if status != 0:
+        return False, safe_error(output)
+    if kind in ("login", "unlock"):
+        if not challenged or (kind == "unlock" and not submitted):
+            return False, "No authentication challenge was completed. Passfish remains locked; unlock or sign out and sign in again."
+        GATE.open()
+    return True, None
+
 def standard(conn, req):
     secure_directory(SESSION)
     args = operation(req)
+    if req["kind"] == "lock":
+        GATE.close()
+    elif not GATE.allowed():
+        respond(conn, {"ok": False, "error": LOCKED})
+        return
     try:
-        run = subprocess.run([str(CLI)] + args, env=environment(),
-                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, timeout=25, check=False)
+        run = cli_call(args)
     except (OSError, subprocess.TimeoutExpired):
-        respond(conn, {"ok": False, "error": "CLI request failed or timed out."})
+        GATE.close()
+        respond(conn, {"ok": False, "error": "CLI request failed or timed out. Passfish remains locked."})
         return
     if run.returncode:
-        respond(conn, {"ok": False, "error": "CLI request failed. Sign in or unlock the backend session in a terminal."})
+        GATE.close()
+        respond(conn, {"ok": False, "error": safe_error(run.stderr + run.stdout)})
         return
     if req["kind"] == "lock":
         respond(conn, {"ok": True, "data": {}})
@@ -143,6 +209,10 @@ def standard(conn, req):
     except (TypeError, ValueError, KeyError, AttributeError):
         respond(conn, {"ok": False, "error": "Unsupported CLI response."})
         return
+    if not GATE.allowed():
+        respond(conn, {"ok": False, "error": LOCKED})
+        return
+    GATE.open()
     respond(conn, {"ok": True, "data": data})
 
 INTERACTIVE = {
@@ -152,8 +222,13 @@ INTERACTIVE = {
     "logout": ["logout"],
 }
 
-def terminal(conn, args):
+def terminal(conn, kind):
     secure_directory(SESSION)
+    error = auth_begin(kind)
+    if error:
+        conn.sendall(("\r\n" + error + "\r\n[Passfish backend: command exit 1]\r\n").encode())
+        return
+    args = INTERACTIVE[kind]
     # A genuine PTY handles the official CLI's browser flow and hidden prompts.
     # No login output is written to the service log or disk.
     pid, master = pty.fork()
@@ -163,6 +238,8 @@ def terminal(conn, args):
         except OSError:
             os._exit(127)
     status = None
+    diagnostic = b""
+    challenged = submitted = False
     try:
         conn.settimeout(10)
         deadline = time.monotonic() + 600
@@ -172,6 +249,8 @@ def terminal(conn, args):
                 b = conn.recv(4096)
                 if not b:
                     break
+                if kind == "unlock" and challenged and b.strip():
+                    submitted = True
                 os.write(master, b)
             if master in ready:
                 try:
@@ -182,6 +261,11 @@ def terminal(conn, args):
                     break
                 if not b:
                     break
+                diagnostic = (diagnostic + b)[-16384:]
+                if kind == "unlock" and b"Enter lock code:" in diagnostic:
+                    challenged = True
+                if kind == "login":
+                    challenged = challenged or any(approved_url(m.group()) for m in URL_RE.finditer(diagnostic))
                 conn.sendall(b)
         # PTY closure normally means the CLI exited. Do not wait indefinitely.
         for _ in range(10):
@@ -192,6 +276,10 @@ def terminal(conn, args):
             time.sleep(0.05)
         if status is not None:
             code = os.waitstatus_to_exitcode(status)
+            ok, error = auth_finish(kind, code, challenged, submitted, diagnostic)
+            if not ok and code == 0:
+                conn.sendall(("\r\n" + error + "\r\n").encode())
+                code = 1
             conn.sendall(("\r\n[Passfish backend: command exit %d]\r\n" % code).encode())
     finally:
         os.close(master)
@@ -261,6 +349,11 @@ def auth_input(req, awaiting):
 
 def gui_terminal(conn, kind):
     secure_directory(SESSION)
+    action = kind[4:]
+    error = auth_begin(action)
+    if error:
+        respond(conn, {"event": "done", "ok": False, "error": error})
+        return
     args = GUI_ACTIONS[kind]
     pid, master = pty.fork()
     if pid == 0:
@@ -270,6 +363,8 @@ def gui_terminal(conn, kind):
             os._exit(127)
     status = None
     buffer = b""
+    diagnostic = b""
+    challenged = submitted = False
     awaiting = None
     try:
         # Ensure nothing typed through the graphical path is echoed by the PTY.
@@ -284,6 +379,8 @@ def gui_terminal(conn, kind):
                 # EOF or invalid request cancels the command.
                 req = request(conn)
                 data = auth_input(req, awaiting)
+                if action == "unlock" and awaiting == "lock-code":
+                    submitted = True
                 awaiting = None
                 while data:
                     count = os.write(master, data)
@@ -297,6 +394,7 @@ def gui_terminal(conn, kind):
                     break
                 if not chunk:
                     break
+                diagnostic = (diagnostic + chunk)[-16384:]
                 buffer += chunk
                 while True:
                     old = buffer
@@ -304,6 +402,10 @@ def gui_terminal(conn, kind):
                     if event is not None:
                         if event["event"] == "prompt":
                             awaiting = event["value"]
+                            if action == "unlock" and awaiting == "lock-code":
+                                challenged = True
+                        elif event["event"] == "url" and action == "login":
+                            challenged = True
                         respond(conn, event)
                     if buffer == old:
                         break
@@ -316,7 +418,12 @@ def gui_terminal(conn, kind):
                 status = st
                 break
             time.sleep(0.05)
-        respond(conn, {"event": "done", "ok": status is not None and os.waitstatus_to_exitcode(status) == 0})
+        code = os.waitstatus_to_exitcode(status) if status is not None else -1
+        ok, error = auth_finish(action, code, challenged, submitted, diagnostic)
+        event = {"event": "done", "ok": ok}
+        if error:
+            event["error"] = error
+        respond(conn, event)
     except (ValueError, OSError, UnicodeError):
         pass
     finally:
@@ -376,7 +483,7 @@ def main():
                         if req.get("kind") in GUI_ACTIONS and set(req) == {"kind"}:
                             gui_terminal(conn, req["kind"])
                         elif req.get("kind") in INTERACTIVE and set(req) == {"kind"}:
-                            terminal(conn, INTERACTIVE[req["kind"]])
+                            terminal(conn, req["kind"])
                         else:
                             standard(conn, req)
                     except (ValueError, OSError, TypeError):

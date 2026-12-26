@@ -1,4 +1,4 @@
-# Passfish 0.2.2 — private development preview
+# Passfish 0.2.3 — private development preview
 
 Unofficial native Sailfish OS client for Proton Pass using separately installed official Pass CLI.
 Not affiliated with Proton. GPL-3.0-or-later.
@@ -29,8 +29,17 @@ Install the resulting RPM on the Jolla. As the normal (non-root) user:
 
 Complete the official browser sign-in (do not share the URL). If required, type the extra
 password only into the official interactive prompt. The CLI runs in the service's own PTY.
-The graphical app also has Sign in, Unlock session, Set session lock and Sign out in the pulley menu. Browser sign-in preserves the active authentication connection while Passfish is in the background. The terminal commands remain available for recovery. Then, optionally:
+The graphical app also has Sign in, Unlock session, Set session lock and Sign out in the pulley menu. Browser sign-in preserves the active authentication connection while Passfish is in the background. The terminal commands remain available for recovery. Then configure a session lock if none exists:
     harbour-passfish --service-create-lock
+
+Setting a code is a one-time operation for the current session. Use Lock session to
+activate the existing lock; use Unlock session to verify the existing code. Version 0.2.3
+also closes a memory-only backend access gate on manual lock, failed authentication,
+backend restart, or five minutes without successful data requests. Unlock explicitly
+activates Proton's server lock before asking for the code; a CLI success without a
+code challenge cannot open the gate. No additional code is stored by Passfish.
+If no code is configured, set one or sign out and sign in again. Login only opens the
+gate following an observed official web sign-in challenge and successful CLI exit.
 
 Unlock and logout through the same service:
     harbour-passfish --service-unlock

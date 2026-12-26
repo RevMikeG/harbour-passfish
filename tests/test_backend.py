@@ -6,6 +6,7 @@ import os
 import socket
 import tempfile
 import unittest
+from unittest.mock import patch
 
 p = pathlib.Path(__file__).resolve().parents[1] / "backend/service.py"
 spec = importlib.util.spec_from_file_location("backend", p)
@@ -63,6 +64,98 @@ class BackendTests(unittest.TestCase):
                            ({"kind":"input","value":"DUMMY\nextra"},"lock-code"),
                            ({"kind":"input","value":"DUMMY","other":True},"lock-code")):
             with self.assertRaises(ValueError): b.auth_input(req,prompt)
+
+    def test_gate_expires_and_starts_closed(self):
+        now = [0]
+        gate = b.AccessGate(lambda: now[0])
+        self.assertFalse(gate.allowed())
+        gate.open()
+        now[0] = 299
+        self.assertTrue(gate.allowed())
+        now[0] = 300
+        self.assertFalse(gate.allowed())
+        gate.open()
+        gate.close()
+        self.assertFalse(gate.allowed())
+
+    def test_locked_gate_blocks_all_data_requests(self):
+        requests = [{"kind": "vaults"}, {"kind": "items", "share": "s"},
+                    {"kind": "detail", "share": "s", "item": "i"},
+                    {"kind": "reveal", "share": "s", "item": "i"}]
+        with patch.object(b, "secure_directory"), patch.object(b, "GATE", b.AccessGate()), \
+             patch.object(b, "cli_call") as cli, patch.object(b, "respond") as reply:
+            for req in requests:
+                b.standard(None, req)
+                self.assertFalse(reply.call_args.args[1]["ok"])
+            cli.assert_not_called()
+
+    def test_lock_failure_still_closes_gate(self):
+        with patch.object(b, "secure_directory"), patch.object(b, "GATE", b.AccessGate()), \
+             patch.object(b, "cli_call", return_value=b.subprocess.CompletedProcess([], 1, b"", b"failure")), \
+             patch.object(b, "respond") as reply:
+            b.GATE.open()
+            b.standard(None, {"kind": "lock"})
+            self.assertFalse(b.GATE.allowed())
+            self.assertFalse(reply.call_args.args[1]["ok"])
+
+    def test_auth_gate_requires_challenge(self):
+        with patch.object(b, "GATE", b.AccessGate()), \
+             patch.object(b, "cli_call", return_value=b.subprocess.CompletedProcess([], 0, b"", b"")) as cli:
+            self.assertIsNone(b.auth_begin("unlock"))
+            cli.assert_called_once_with(["session", "lock"])
+            for status, challenged, submitted in ((0, False, False), (0, True, False), (1, True, True)):
+                ok, _ = b.auth_finish("unlock", status, challenged, submitted, b"Session is not locked")
+                self.assertFalse(ok)
+                self.assertFalse(b.GATE.allowed())
+            self.assertTrue(b.auth_finish("unlock", 0, True, True, b"")[0])
+            self.assertTrue(b.GATE.allowed())
+            b.auth_begin("login")
+            self.assertFalse(b.auth_finish("login", 0, False, False, b"")[0])
+            self.assertFalse(b.GATE.allowed())
+            self.assertTrue(b.auth_finish("login", 0, True, False, b"")[0])
+            b.auth_begin("create-lock")
+            ok, msg = b.auth_finish("create-lock", 1, False, False, b"Session already has a lock")
+            self.assertFalse(ok)
+            self.assertIn("already configured", msg)
+            self.assertFalse(b.GATE.allowed())
+
+    def test_graphical_unlock_pty(self):
+        if not hasattr(os, "fork"):
+            self.skipTest("Unix PTY required")
+        for no_prompt in (True, False):
+            with self.subTest(no_prompt=no_prompt), tempfile.TemporaryDirectory() as folder:
+                fake=pathlib.Path(folder)/"fake-cli"
+                fake.write_text("#!/usr/bin/env python3\n"
+                                "import getpass, sys\n"
+                                "if sys.argv[2] == 'lock': raise SystemExit(0)\n"
+                                + ("print('Session is not locked')\n" if no_prompt else
+                                   "value=getpass.getpass('Enter lock code: ')\n"
+                                   "raise SystemExit(0 if value == 'DUMMY_TEST_ONLY' else 1)\n"))
+                fake.chmod(0o700)
+                client, server = socket.socketpair()
+                def child():
+                    client.close()
+                    with server, patch.object(b, "CLI", fake), patch.object(b, "SESSION", pathlib.Path(folder)/"session"):
+                        b.gui_terminal(server, "gui-unlock")
+                proc=multiprocessing.get_context("fork").Process(target=child)
+                proc.start()
+                server.close()
+                client.settimeout(8)
+                try:
+                    with client.makefile("rb") as reader:
+                        event=json.loads(reader.readline())
+                        if not no_prompt:
+                            self.assertEqual(event, {"event": "prompt", "value": "lock-code"})
+                            client.sendall(b'{"kind":"input","value":"DUMMY_TEST_ONLY"}\n')
+                            event=json.loads(reader.readline())
+                        self.assertEqual(event["event"], "done")
+                        self.assertEqual(event["ok"], not no_prompt)
+                finally:
+                    client.close()
+                    proc.join(4)
+                    if proc.is_alive():
+                        proc.kill()
+                        proc.join()
 
     def test_graphical_pty_flow(self):
         if not hasattr(os, "fork"):

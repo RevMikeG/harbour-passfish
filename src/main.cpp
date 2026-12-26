@@ -38,6 +38,10 @@ class PassBackend : public QObject {
     Q_PROPERTY(QString authMessage READ authMessage NOTIFY changed)
 public:
     explicit PassBackend(QObject *parent=nullptr) : QObject(parent) {
+        idle.setSingleShot(true);
+        connect(&idle, &QTimer::timeout, this, [this](){
+            if(!auth) { suspend(); msg="Passfish locked after inactivity. Unlock session to continue."; emit changed(); }
+        });
         expiry.setSingleShot(true);
         connect(&expiry, &QTimer::timeout, this, &PassBackend::hidePassword);
     }
@@ -115,12 +119,16 @@ public:
         cancel(); hidePassword(); dd.clear(); selectedItem.clear(); emit changed();
     }
     Q_INVOKABLE void suspend() {
-        cancel(); hidePassword(); dd.clear(); ii.clear(); vv.clear();
+        // Do not cancel an explicit lock just because the app loses focus.
+        if(!active || task!="lock") cancel();
+        hidePassword(); dd.clear(); ii.clear(); vv.clear();
         selectedShare.clear(); selectedItem.clear();
         msg="For privacy, refresh the vault list when you return."; emit changed();
     }
     Q_INVOKABLE void lockSession() {
         if(auth) return;
+        idle.stop();
+        refreshPending=false;
         suspend();
         run("lock");
     }
@@ -134,7 +142,7 @@ private:
     QString pw,msg,selectedShare,selectedItem,task;
     QLocalSocket *active=nullptr;
     QByteArray buffer;
-    QTimer expiry;
+    QTimer expiry, idle;
     QLocalSocket *auth=nullptr;
     QByteArray authBuffer;
     QUrl authUrl;
@@ -161,6 +169,7 @@ private:
     }
     void startAuth(const QString &kind) {
         if(busy() || QGuiApplication::applicationState()!=Qt::ApplicationActive) return;
+        idle.stop();
         suspend();
         refreshPending=false;
         authKind=kind;
@@ -211,7 +220,7 @@ private:
                 } else if(event=="done"){
                     const bool ok=obj.value("ok").toBool();
                     closeAuth();
-                    if(!ok){ msg="Authentication operation failed. Try again or use the terminal recovery command."; emit changed(); return; }
+                    if(!ok){ msg=obj.value("error").toString("Authentication operation failed. Try again or use terminal recovery."); emit changed(); return; }
                     if(kind=="gui-logout"){ msg="Signed out."; }
                     else if(kind=="gui-create-lock"){ msg="Session lock created. Unlock to continue."; }
                     else { msg="Authenticated."; refreshPending=true; }
@@ -240,7 +249,7 @@ private:
     }
     void fail(QLocalSocket *p, const QString &message) {
         if(active!=p) return;
-        cancel(); msg=message; emit changed();
+        cancel(); idle.stop(); suspend(); msg=message; emit changed();
     }
     void run(const QString &kind) {
         cancel();
@@ -277,9 +286,9 @@ private:
             }
             const QJsonObject envelope=doc.object();
             if(!envelope.value("ok").toBool()){
-                msg=envelope.value("error").toString("Backend request failed."); emit changed(); return;
+                idle.stop(); suspend(); msg=envelope.value("error").toString("Backend request failed."); emit changed(); return;
             }
-            if(kind=="lock"){ msg="Session locked. Unlock in the terminal, then refresh."; emit changed(); return; }
+            if(kind=="lock"){ msg="Session locked. Select Unlock session to continue."; emit changed(); return; }
             const QJsonObject root=envelope.value("data").toObject();
             bool ok=true;
             if(kind=="vaults"){
@@ -311,6 +320,8 @@ private:
                     if(pw.isEmpty()) ok=false; else expiry.start(15000);
                 }
             }
+            if(ok) idle.start(300000);
+            else suspend();
             msg=ok?QString():QString("Unexpected or unsupported item response."); emit changed();
         });
         QTimer::singleShot(30000,p,[this,p](){ if(active==p) fail(p,"Request timed out."); });
