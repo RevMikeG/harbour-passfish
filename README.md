@@ -1,4 +1,4 @@
-# Passfish 0.6.1 — private development preview
+# Passfish 0.7.0 — private development preview
 
 Unofficial native Sailfish OS client for Proton Pass using separately installed official Pass CLI.
 Not affiliated with Proton. GPL-3.0-or-later.
@@ -158,7 +158,7 @@ For 0.4.0 device testing, use a disposable login and note: generate a random pas
 For 0.5.0 device testing: open an existing alias, copy it, start a login from it, create a disposable alias directly, create one from a new login draft, confirm the aliases in the official client, and verify forwarding using a harmless test email.
 
 
-## 0.6.x: Passfish keyboard (private development preview)
+## Keyboard: Passfish keyboard (private development preview)
 
 The keyboard is a separate, manually selected Sailfish Maliit layout, inspired by
 [keepass-kbd](https://github.com/solboki/keepass-kbd). No stock keyboard files are replaced.
@@ -170,7 +170,7 @@ unlock and load your vaults, then select **Enable keyboard access** from the
 Vaults pulley menu. This activates the real Proton session lock and clears the
 app's displayed data. In a disposable login form, switch to Passfish, enter
 the existing session code using the mini keyboard, choose a vault and login
-(search is local to the selected vault), then choose one field. Confirm the
+(search accepts login titles and vault names), then choose one field. Confirm the
 destination and tap Insert; ABC returns to the normal keyboard.
 
 - Inserts username, email, password, or the primary TOTP individually using
@@ -206,3 +206,33 @@ confirmation, switch keyboard, lock, disable access and restart the backend.
 
     g++ -std=c++11 -Wall -Wextra tests/test_keyboardcaller.cpp -o /tmp/passfish-keyboard-test
     /tmp/passfish-keyboard-test
+
+
+## 0.7.0 keyboard improvements
+
+- **All logins** explicitly loads active login metadata one vault at a time (maximum
+  40 vaults and 10,000 entries; Stop finishes the current vault). It does not
+  fetch passwords, TOTP seeds or notes for search. Results show the vault name.
+  This uses vaults visible to the CLI; it may include vaults hidden in other Proton clients.
+- Search matches title and vault name, not stored URLs. A private Lipstick compositor
+  API may supply the foreground application ID; a whole-title-token heuristic
+  ranks possible native-app matches, clearly marked Suggested. Browsers and unknown
+  apps do not receive app-based suggestions. This is not verified website or app
+  matching; manually confirm the destination. No external context is sent to Proton.
+- Up to 20 recently selected login references are kept only in the unlocked backend
+  gate's memory; disabling keyboard access, lock, expiry or restart clears them.
+  They reflect successful field retrieval, not a verified insertion.
+- After insertion, the picker returns to the previous keyboard by default. Toggle
+  Return to ABC off on the field picker to stay. The setting is in-memory.
+- The final explicit insertion still checks opt-in, expiry and sensitive input
+  status; if a foreground app ID was available, it must be unchanged at confirmation.
+  A visible idle picker checks the lock every 15 seconds and clears its contents if
+  locked, disabled or the status check fails. The app-ID check cannot verify a
+  destination website or individual field; it does not replace human confirmation.
+- No changes to Proton authentication or keyrings; full sign-in may still be needed
+  after reboot. No new persistent credential storage.
+
+Run `python3 tests/test_backend.py`, `node tests/test_keyboard_search.js` and the
+caller identity fixture above. Device-test all-vault search (duplicate item titles
+in two vaults), app suggestions, browser manual search, recently selected items,
+the return toggle, expiry and blocked insertion after disable/lock.

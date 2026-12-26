@@ -5,6 +5,7 @@ import Sailfish.Silica 1.0
 import com.meego.maliitquick 1.0
 import Nemo.DBus 2.0
 import ".."
+import "PassfishSearch.js" as Search
 
 KeyboardLayout {
     id: root
@@ -23,6 +24,17 @@ KeyboardLayout {
     property var entries: []
     property string shareId: ""
     property var chosen: null
+    property var recent: []
+    property string foregroundId: ""
+    property string suggestionHint: Search.appHint(foregroundId)
+    property bool allVaults: false
+    property bool returnAfterInsert: true
+    property int contextGeneration: 0
+    property int vaultLoadIndex: 0
+    property bool stopLoading: false
+    property bool loadingAll: false
+    property int vaultLimit: 40
+    property string captureApp: ""
     property string query: ""
     property string typedCode: ""
     property bool shifted: false
@@ -30,19 +42,18 @@ KeyboardLayout {
     property string pendingValue: ""
     property string pendingField: ""
     property double pendingDeadline: 0
-    property var filtered: entries.filter(function(e) {
-        return String(e.title || "").toLowerCase().indexOf(query.toLowerCase()) >= 0
-    })
+    property var filtered: Search.results(entries,query,suggestionHint,recent)
     readonly property string keyboardChars: symbols ? "!@#$%^&*()-_=+[]{};:'\",.<>/?\\|~`" :
                                                   (shifted ? "1234567890QWERTYUIOPASDFGHJKLZXCVBNM" : "1234567890qwertyuiopasdfghjklzxcvbnm")
 
     function clearPending() {
-        pendingValue=""; pendingField=""; pendingDeadline=0
+        pendingValue=""; pendingField=""; pendingDeadline=0; captureApp=""
     }
     function resetPicker() {
         generation++; requestBusy=false
         clearPending(); typedCode=""; query=""; chosen=null; shareId=""
-        vaults=[]; entries=[]; shifted=false; symbols=false
+        contextGeneration++; vaults=[]; entries=[]; recent=[]; foregroundId=""
+        allVaults=false; vaultLoadIndex=0; stopLoading=false; loadingAll=false; shifted=false; symbols=false
         mode="offline"; statusText="Select Refresh to connect."
     }
     function invalidateFill() {
@@ -63,22 +74,49 @@ KeyboardLayout {
             try { answer=JSON.parse(String(raw)) } catch(e) { answer={ok:false,error:"Invalid bridge response."} }
             if(!answer || answer.ok!==true) {
                 root.clearPending()
+                if(root.loadingAll) root.loadingAll=false
                 root.statusText=answer && answer.error ? String(answer.error) : "Request failed."
-                if(root.statusText.indexOf("locked")>=0 || root.statusText.indexOf("lock code")>=0)
-                    root.mode="locked"
+                if(root.statusText.indexOf("locked")>=0 || root.statusText.indexOf("lock code")>=0 ||
+                   root.statusText.indexOf("Enable keyboard access")>=0) {
+                    var disabled=root.statusText.indexOf("Enable keyboard access")>=0
+                    var message=root.statusText
+                    root.resetPicker()
+                    root.mode=disabled ? "disabled" : "locked"
+                    root.statusText=message
+                }
+                if(req.kind==="kbd-items" && root.allVaults && root.mode==="entries")
+                    root.statusText+=" Only loaded vaults shown."
+                if(req.kind==="kbd-status" && root.mode!=="locked" && root.mode!=="disabled") {
+                    var failure=root.statusText
+                    root.resetPicker(); root.statusText=failure
+                }
                 return
             }
             root.statusText=""
             callback(answer.data || {})
         }, function() {
             if(ticket!==root.generation || !root.layoutReady) return
-            root.requestBusy=false; root.clearPending()
+            root.requestBusy=false; root.clearPending(); root.loadingAll=false
+            if(req.kind==="kbd-status") root.resetPicker()
             root.statusText="Passfish bridge unavailable. Refresh or check Passfish."
+        })
+    }
+    function resolveApp(callback) {
+        compositor.typedCall("privateTopmostWindowPolicyApplicationId",[],function(raw){
+            var id=String(raw || "").toLowerCase().trim()
+            callback(/^[a-z0-9._-]{1,180}$/.test(id) && !/^[0-9a-f]+$/.test(id) ? id : "")
+        },function(){callback("")})
+    }
+    function refreshContext() {
+        var ticket=++contextGeneration
+        resolveApp(function(id){
+            if(ticket===contextGeneration && layoutReady) foregroundId=id
         })
     }
     function refresh() {
         if(!layoutReady || requestBusy) return
         resetPicker()
+        refreshContext()
         callBackend({"kind":"kbd-status"},function(d) {
             if(!d.enabled) { mode="disabled"; statusText="Enable keyboard access in Passfish first."; return }
             if(!d.unlocked) { mode="locked"; statusText="Enter your Passfish session code."; return }
@@ -86,18 +124,55 @@ KeyboardLayout {
         })
     }
     function openVaults() {
-        clearPending(); chosen=null; query=""; shareId=""; entries=[]; mode="vaults"
-        callBackend({"kind":"kbd-vaults"},function(d) { vaults=d.vaults || []; if(!vaults.length) statusText="No vaults." })
+        clearPending(); chosen=null; query=""; shareId=""; entries=[]; allVaults=false; mode="vaults"
+        callBackend({"kind":"kbd-vaults"},function(d) {
+            vaults=d.vaults || []
+            if(!vaults.length) { statusText="No vaults."; return }
+            callBackend({"kind":"kbd-recent"},function(r){ recent=r.items || [] })
+        })
+    }
+    function addEntries(items,v) {
+        var added=[]
+        for(var i=0;i<items.length;i++){
+            var item=items[i]
+            if(item.share_id===v.share_id) added.push({id:item.id,share_id:item.share_id,title:item.title,vault_name:v.name})
+        }
+        entries=entries.concat(added).slice(0,10000)
     }
     function openEntries(v) {
-        clearPending(); chosen=null; query=""; shareId=String(v.share_id); mode="entries"; entries=[]
-        callBackend({"kind":"kbd-items","share":shareId},function(d) { entries=d.items || []; if(!entries.length) statusText="No logins in this vault." })
+        clearPending(); chosen=null; query=""; shareId=String(v.share_id); mode="entries"; entries=[]; allVaults=false
+        callBackend({"kind":"kbd-items","share":shareId},function(d) {
+            addEntries(d.items || [],v)
+            if(!entries.length) statusText="No logins in this vault."
+        })
+    }
+    function openAll() {
+        clearPending(); chosen=null; query=""; shareId=""; mode="entries"; entries=[]
+        allVaults=true; vaultLoadIndex=0; stopLoading=false; loadingAll=true
+        loadNextVault()
+    }
+    function loadNextVault() {
+        if(!layoutReady || !allVaults || mode!=="entries") return
+        if(stopLoading) { loadingAll=false; statusText="Search loaded vaults, or select All logins again."; return }
+        if(vaultLoadIndex>=Math.min(vaults.length,vaultLimit) || entries.length>=10000) {
+            loadingAll=false
+            statusText=(vaultLoadIndex<vaults.length || entries.length>=10000) ?
+                "Result limit reached. Search or choose a vault." : (entries.length ? "" : "No logins.")
+            return
+        }
+        var v=vaults[vaultLoadIndex]
+        callBackend({"kind":"kbd-items","share":String(v.share_id)},function(d) {
+            addEntries(d.items || [],v)
+            vaultLoadIndex++
+            loadNextVault()
+        })
+        statusText="Loading vault "+(vaultLoadIndex+1)+" of "+Math.min(vaults.length,vaultLimit)+"…"
     }
     function unlock() {
         if(!typedCode.length || requestBusy) return
         var req={"kind":"kbd-unlock","code":typedCode}
         typedCode=""
-        callBackend(req,function(d) { if(d.unlocked) openVaults(); else mode="locked" })
+        callBackend(req,function(d) { if(d.unlocked) { refreshContext(); openVaults() } else mode="locked" })
         req.code=""
     }
     function requestField(field) {
@@ -105,8 +180,8 @@ KeyboardLayout {
         if(field==="password" && !passwordField) {
             statusText="Focus a masked password field first."; return
         }
-        clearPending(); pendingField=field
-        callBackend({"kind":"kbd-field","share":shareId,"item":String(chosen.id),"field":field},function(d) {
+        clearPending(); pendingField=field; captureApp=foregroundId
+        callBackend({"kind":"kbd-field","share":String(chosen.share_id),"item":String(chosen.id),"field":field},function(d) {
             if(typeof d.value!=="string" || !d.value.length) { clearPending(); statusText="Field is empty."; return }
             pendingValue=d.value
             pendingDeadline=Math.min(Date.now()+10000, d.expires_ms || Date.now()+10000)
@@ -124,15 +199,39 @@ KeyboardLayout {
             if(!d.enabled || !d.unlocked || !layoutReady || mode!=="confirm" ||
                !pendingValue.length || Date.now()>=pendingDeadline ||
                (pendingField==="password" && !passwordField)) {
-                clearPending(); mode=d.enabled ? "locked" : "disabled"
+                if(!d.enabled || !d.unlocked) { resetPicker(); mode=d.enabled ? "locked" : "disabled" }
+                else { clearPending(); mode="fields" }
                 statusText="Access changed or value expired. Refresh and try again."
                 return
             }
-            var value=pendingValue
-            clearPending(); mode="fields"; statusText="Inserted."
-            MInputMethodQuick.sendCommit(value)
-            value=""
+            // If a foreground app was identified, recheck it before inserting.
+            if(captureApp.length) {
+                requestBusy=true
+                var ticket=++generation
+                resolveApp(function(id){
+                    if(ticket!==generation || !layoutReady) return
+                    requestBusy=false
+                    if(id!==captureApp) {
+                        clearPending(); mode="fields"; statusText="Foreground app changed or is unknown. Fetch again."
+                        return
+                    }
+                    commitPending()
+                })
+            } else commitPending()
         })
+    }
+    function commitPending() {
+        if(!layoutReady || mode!=="confirm" || !pendingValue.length || Date.now()>=pendingDeadline ||
+           (pendingField==="password" && !passwordField)) {
+            clearPending(); mode="fields"; statusText="Field changed or expired. Fetch again."; return
+        }
+        var value=pendingValue
+        var item={id:chosen.id,share_id:chosen.share_id}
+        recent=[item].concat(recent.filter(function(e){return e.id!==item.id || e.share_id!==item.share_id})).slice(0,20)
+        clearPending(); mode="fields"; statusText="Inserted."
+        MInputMethodQuick.sendCommit(value)
+        value=""
+        if(returnAfterInsert) backToKeyboard()
     }
     function backToKeyboard() {
         resetPicker()
@@ -166,6 +265,13 @@ KeyboardLayout {
         path: "/org/passfish/Keyboard"
         iface: "org.passfish.Keyboard1"
     }
+    DBusInterface {
+        id: compositor
+        bus: DBus.SessionBus
+        service: "org.nemomobile.lipstick"
+        path: "/"
+        iface: "org.nemomobile.compositor"
+    }
     Connections {
         target: canvas
         onActiveIndexChanged: {
@@ -184,6 +290,21 @@ KeyboardLayout {
     Component.onCompleted: {
         if(canvas.activeIndex!==layoutIndex) previousIndex=canvas.activeIndex
         if(layoutReady) refresh()
+    }
+    // A visible idle picker must not retain login titles after the gate closes.
+    Timer {
+        interval: 15000; repeat: true
+        running: root.layoutReady && (root.mode==="vaults" || root.mode==="entries" || root.mode==="search" || root.mode==="fields")
+        onTriggered: {
+            if(root.requestBusy) return
+            var old=root.statusText
+            root.callBackend({"kind":"kbd-status"},function(d){
+                if(!d.enabled || !d.unlocked){
+                    root.resetPicker(); root.mode=d.enabled ? "locked" : "disabled"
+                    root.statusText=d.enabled ? "Session locked. Enter your code." : "Keyboard access disabled."
+                } else root.statusText=old
+            })
+        }
     }
     Timer {
         interval: 200; repeat: true; running: root.mode==="confirm"
@@ -235,9 +356,9 @@ KeyboardLayout {
                     spacing:Theme.paddingSmall
                     Row {
                         width:parent.width; height:root.unit*0.65; spacing:Theme.paddingSmall
-                        PassfishKey { caption:"Vaults"; width:parent.width/3; height:parent.height; available:!root.requestBusy; onTapped:root.openVaults() }
-                        PassfishKey { caption:"Search"; width:parent.width/3; height:parent.height; available:root.mode==="entries" && !root.requestBusy; onTapped:root.mode="search" }
-                        PassfishKey { caption:"Clear"; width:parent.width/3-2*Theme.paddingSmall; height:parent.height; available:root.mode==="entries"; onTapped:root.query="" }
+                        PassfishKey { caption:"Vaults"; width:(parent.width-2*Theme.paddingSmall)/3; height:parent.height; available:!root.requestBusy; onTapped:root.openVaults() }
+                        PassfishKey { caption:root.loadingAll ? "Stop" : "All logins"; width:(parent.width-2*Theme.paddingSmall)/3; height:parent.height; available:root.vaults.length>0 && (!root.requestBusy || root.loadingAll); onTapped:if(root.loadingAll) root.stopLoading=true; else root.openAll() }
+                        PassfishKey { caption:root.query.length ? "Search: "+root.query : "Search"; width:(parent.width-2*Theme.paddingSmall)/3; height:parent.height; available:!root.requestBusy && root.mode==="entries"; onTapped:root.mode="search" }
                     }
                     ListView {
                         id: picker
@@ -248,7 +369,10 @@ KeyboardLayout {
                         delegate: PassfishKey {
                             width:picker.width
                             height:root.unit*0.8
-                            caption:root.mode==="vaults" ? String(modelData.name || "") : String(modelData.title || "")
+                            caption:root.mode==="vaults" ? String(modelData.name || "") :
+                                (Search.suggested(modelData,root.suggestionHint) ? "Suggested: " :
+                                 (Search.recentIndex(modelData,root.recent)<100000 ? "Recent: " : "")) +
+                                String(modelData.title || "") + (root.allVaults ? " · "+String(modelData.vault_name || "") : "")
                             available:!root.requestBusy
                             onTapped: {
                                 if(root.mode==="vaults") root.openEntries(modelData)
@@ -285,7 +409,11 @@ KeyboardLayout {
                     PassfishKey { caption:"Insert "+root.pendingField; available:!root.requestBusy; width:(parent.width-Theme.paddingSmall)/2; height:parent.height; onTapped:root.insertPending() }
                     PassfishKey { caption:"Cancel"; width:(parent.width-Theme.paddingSmall)/2; height:parent.height; onTapped:{root.generation++;root.requestBusy=false;root.clearPending();root.mode="fields"} }
                 }
-                PassfishKey { caption:"Back to logins"; width:parent.width; height:root.unit*0.8; available:!root.requestBusy; onTapped:{root.clearPending();root.mode="entries"} }
+                Row {
+                    width:parent.width; height:root.unit*0.8; spacing:Theme.paddingSmall
+                    PassfishKey { caption:"Back to logins"; width:(parent.width-Theme.paddingSmall)/2; height:parent.height; available:!root.requestBusy; onTapped:{root.clearPending();root.mode="entries"} }
+                    PassfishKey { caption:root.returnAfterInsert ? "Return to ABC: on" : "Return to ABC: off"; width:(parent.width-Theme.paddingSmall)/2; height:parent.height; available:!root.requestBusy && root.mode==="fields"; onTapped:root.returnAfterInsert=!root.returnAfterInsert }
+                }
             }
             Column {
                 width:parent.width; spacing:Theme.paddingSmall
@@ -309,11 +437,12 @@ KeyboardLayout {
                 }
                 Row {
                     width:parent.width; height:root.unit*0.75; spacing:2
-                    PassfishKey { caption:"Shift"; width:(parent.width-8)/5; height:parent.height; onTapped:root.shifted=!root.shifted }
-                    PassfishKey { caption:"#+="; width:(parent.width-8)/5; height:parent.height; onTapped:root.symbols=!root.symbols }
-                    PassfishKey { caption:"Space"; width:(parent.width-8)/5; height:parent.height; onTapped:root.typeChar(" ") }
-                    PassfishKey { caption:"⌫"; width:(parent.width-8)/5; height:parent.height; onTapped:root.eraseChar() }
-                    PassfishKey { caption:root.mode==="locked" ? "Unlock" : "Search"; width:(parent.width-8)/5; height:parent.height; available:!root.requestBusy; onTapped:root.mode==="locked" ? root.unlock() : root.mode="entries" }
+                    PassfishKey { caption:"Shift"; width:(parent.width-10)/6; height:parent.height; onTapped:root.shifted=!root.shifted }
+                    PassfishKey { caption:"#+="; width:(parent.width-10)/6; height:parent.height; onTapped:root.symbols=!root.symbols }
+                    PassfishKey { caption:"Space"; width:(parent.width-10)/6; height:parent.height; onTapped:root.typeChar(" ") }
+                    PassfishKey { caption:"Clear"; width:(parent.width-10)/6; height:parent.height; available:!root.requestBusy; onTapped:if(root.mode==="locked") root.typedCode=""; else root.query="" }
+                    PassfishKey { caption:"⌫"; width:(parent.width-10)/6; height:parent.height; onTapped:root.eraseChar() }
+                    PassfishKey { caption:root.mode==="locked" ? "Unlock" : "Search"; width:(parent.width-10)/6; height:parent.height; available:!root.requestBusy; onTapped:root.mode==="locked" ? root.unlock() : root.mode="entries" }
                 }
             }
         }

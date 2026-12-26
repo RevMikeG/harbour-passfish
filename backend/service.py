@@ -282,6 +282,7 @@ class AccessGate:
     def __init__(self, clock=time.monotonic, timeout=300):
         self.clock, self.timeout = clock, timeout
         self.deadline = None
+        self.recent = []
 
     def allowed(self):
         if self.deadline is not None and self.clock() >= self.deadline:
@@ -293,6 +294,12 @@ class AccessGate:
 
     def close(self):
         self.deadline = None
+        self.recent.clear()
+
+    def remember(self, share, item):
+        key=(share,item)
+        self.recent=[key]+[old for old in self.recent if old!=key]
+        del self.recent[20:]
 
 GATE = AccessGate()
 KEYBOARD_ENABLED = False
@@ -748,6 +755,7 @@ def keyboard_operation(conn, req):
     kind=req.get("kind")
     if kind=="kbd-disable" and set(req)=={"kind"}:
         KEYBOARD_ENABLED=False
+        GATE.recent.clear()
         keyboard_reply(conn)
         return
     if kind=="kbd-enable" and set(req)=={"kind"}:
@@ -779,6 +787,10 @@ def keyboard_operation(conn, req):
         return
     if not GATE.allowed():
         keyboard_reply(conn,error=LOCKED)
+        return
+    if kind=="kbd-recent" and set(req)=={"kind"}:
+        # Return only references; no persistent history or secret material.
+        keyboard_reply(conn,{"items":[{"share_id":s,"id":i} for s,i in GATE.recent]})
         return
     try:
         if kind=="kbd-vaults" and set(req)=={"kind"}:
@@ -827,6 +839,8 @@ def keyboard_operation(conn, req):
             keyboard_reply(conn,error=LOCKED)
             return
         GATE.open()
+        if kind=="kbd-field":
+            GATE.remember(req["share"],req["item"])
         keyboard_reply(conn,data)
     except (OSError,subprocess.TimeoutExpired):
         GATE.close()

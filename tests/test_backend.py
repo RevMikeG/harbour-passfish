@@ -428,6 +428,33 @@ class BackendTests(unittest.TestCase):
             b.keyboard_operation(None,req)
             self.assertFalse(reply.call_args.args[1]["ok"])
 
+    def test_keyboard_recents_are_bounded_and_cleared_by_lock(self):
+        now=[1]
+        gate=b.AccessGate(clock=lambda:now[0],timeout=10)
+        gate.open()
+        for i in range(30):
+            gate.remember("vault",str(i))
+        self.assertEqual(len(gate.recent),20)
+        gate.remember("vault","20")
+        self.assertEqual(gate.recent[0],("vault","20"))
+        self.assertEqual(gate.recent.count(("vault","20")),1)
+        now[0]=12
+        self.assertFalse(gate.allowed())
+        self.assertEqual(gate.recent,[])
+
+    def test_keyboard_recent_only_when_opted_in_and_unlocked(self):
+        with patch.object(b,"GATE",b.AccessGate()), patch.object(b,"KEYBOARD_ENABLED",True), \
+             patch.object(b,"cli_call") as cli, patch.object(b,"respond") as reply:
+            b.GATE.open()
+            b.GATE.remember("s","i")
+            b.keyboard_operation(None,{"kind":"kbd-recent"})
+            self.assertEqual(reply.call_args.args[1],{"ok":True,"data":{"items":[{"share_id":"s","id":"i"}]}})
+            b.keyboard_operation(None,{"kind":"kbd-disable"})
+            self.assertEqual(b.GATE.recent,[])
+            b.keyboard_operation(None,{"kind":"kbd-recent"})
+            self.assertFalse(reply.call_args.args[1]["ok"])
+            cli.assert_not_called()
+
     def test_keyboard_unlock_requires_actual_prompt(self):
         with tempfile.TemporaryDirectory() as folder:
             fake=pathlib.Path(folder)/"fake-cli"

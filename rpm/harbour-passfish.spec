@@ -1,5 +1,5 @@
 Name: harbour-passfish
-Version: 0.6.1
+Version: 0.7.0
 Release: 1
 Summary: Unofficial Proton Pass vault browser for Sailfish OS
 License: GPL-3.0-or-later
@@ -37,3 +37,4 @@ Requires a separately installed pass-cli and a user backend service.
 /usr/share/maliit/plugins/com/jolla/handlers/PassfishInputHandler.qml
 /usr/share/dbus-1/services/org.passfish.Keyboard.service
 /usr/share/maliit/plugins/com/jolla/layouts/PassfishKey.qml
+/usr/share/maliit/plugins/com/jolla/layouts/PassfishSearch.js
