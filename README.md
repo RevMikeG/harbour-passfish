@@ -1,4 +1,4 @@
-# Passfish 0.5.0 — private development preview
+# Passfish 0.5.1 — private development preview
 
 Unofficial native Sailfish OS client for Proton Pass using separately installed official Pass CLI.
 Not affiliated with Proton. GPL-3.0-or-later.
@@ -64,11 +64,11 @@ restore from trash using another Proton Pass client. All writes require the unlo
 backend gate, and edit/trash verify the target is an active login. After a timeout or
 uncertain write outcome, refresh before attempting the operation again.
 
-## Search (0.4.1)
+## Search (0.5.1)
 
-The item search field lives outside the replaceable result-list header. Filtering is
-debounced by 250 milliseconds so continuous typing, deletion and clearing do not
-rebuild the search input. The filter is local and case-insensitive; it searches
+The item search field uses a native full-page list header and pulley layout.
+A persistent ListModel updates only affected rows instead of replacing the model.
+Filtering remains debounced by 250 milliseconds to avoid interrupting continuous typing. The filter is local and case-insensitive; it searches
 item titles and types only. Search text is cleared when the vault is cleared or
 the application goes into the background.
 

@@ -5,6 +5,7 @@ Page {
     property string vaultTitle
     property string share
     property string query: ""
+    property string searchText: ""
     property bool creating: false
     property bool creatingNote: false
     property bool creatingAlias: false
@@ -33,7 +34,7 @@ Page {
         creating=true
     }
     function clearSearch() {
-        searchField.text=""
+        searchText=""
         searchDelay.stop()
         query=""
     }
@@ -65,36 +66,66 @@ Page {
         return (!page.aliasesOnly || String(i.type).toLowerCase()==="alias") &&
                (i.title + " " + i.type).toLowerCase().indexOf(query.toLowerCase()) >= 0
     })
-    // The search editor must outlive result-model resets. A ListView header
-    // can be rebuilt as its model changes, which interrupts keyboard input.
+    // Use a persistent model, changing rows rather than replacing the ListView
+    // model on every keypress. This lets the native header and pulley share a
+    // full-page flickable without interrupting the search editor's focus.
+    ListModel { id: resultModel }
+    function syncResults() {
+        if(!resultModel || !filtered) return
+        var wanted=Object.create(null)
+        var i
+        for(i=0; i<filtered.length; ++i) wanted[String(filtered[i].id)]=true
+        for(i=resultModel.count-1; i>=0; --i) {
+            if(!wanted[resultModel.get(i).itemId]) resultModel.remove(i)
+        }
+        for(i=0; i<filtered.length; ++i) {
+            var entry=filtered[i]
+            var key=String(entry.id)
+            if(i>=resultModel.count || resultModel.get(i).itemId!==key) {
+                var existing=-1
+                for(var j=i+1; j<resultModel.count; ++j) {
+                    if(resultModel.get(j).itemId===key) { existing=j; break }
+                }
+                if(existing>=0) resultModel.move(existing,i,1)
+                else resultModel.insert(i,{"itemId":key,"itemTitle":String(entry.title),"itemType":String(entry.type)})
+            }
+            var row=resultModel.get(i)
+            if(row.itemTitle!==String(entry.title)) resultModel.setProperty(i,"itemTitle",String(entry.title))
+            if(row.itemType!==String(entry.type)) resultModel.setProperty(i,"itemType",String(entry.type))
+        }
+        if(resultModel.count>filtered.length)
+            resultModel.remove(filtered.length,resultModel.count-filtered.length)
+    }
+    onFilteredChanged: syncResults()
+    Component.onCompleted: syncResults()
     Timer {
         id: searchDelay
         interval: 250
         repeat: false
-        onTriggered: page.query=searchField.text
-    }
-    Column {
-        id: searchBar
-        anchors.top: parent.top
-        width: parent.width
-        PageHeader { title: page.vaultTitle }
-        SearchField {
-            id: searchField
-            width: parent.width
-            visible: !page.creating && !page.creatingNote && !page.creatingAlias
-            placeholderText: "Search items"
-            inputMethodHints: Qt.ImhNoPredictiveText
-            onTextChanged: searchDelay.restart()
-        }
+        onTriggered: page.query=page.searchText
     }
     SilicaListView {
-        anchors.top: searchBar.bottom
-        anchors.bottom: parent.bottom
-        anchors.left: parent.left
-        anchors.right: parent.right
-        model: page.filtered
+        anchors.fill: parent
+        model: resultModel
         header: Column {
             width: parent.width
+            PageHeader { title: page.vaultTitle }
+            SearchField {
+                id: searchField
+                width: parent.width
+                visible: !page.creating && !page.creatingNote && !page.creatingAlias
+                placeholderText: "Search items"
+                inputMethodHints: Qt.ImhNoPredictiveText
+                text: page.searchText
+                onTextChanged: if(page.searchText!==text) {
+                    page.searchText=text
+                    searchDelay.restart()
+                }
+                Connections {
+                    target: page
+                    onSearchTextChanged: if(searchField.text!==page.searchText) searchField.text=page.searchText
+                }
+            }
             Column {
                 width: parent.width
                 visible: page.creating && passBackend.vaultSelected
@@ -259,7 +290,7 @@ Page {
         delegate: ListItem {
             contentHeight: Theme.itemSizeMedium
             enabled: !passBackend.busy && !page.creating && !page.creatingNote && !page.creatingAlias
-            property string itemKind: String(modelData.type).toLowerCase()
+            property string itemKind: String(model.itemType).toLowerCase()
             Image {
                 id: itemIcon
                 x: Theme.horizontalPageMargin
@@ -282,11 +313,11 @@ Page {
                 x: Theme.horizontalPageMargin+Theme.iconSizeMedium+Theme.paddingMedium
                 width: parent.width-x-Theme.horizontalPageMargin
                 anchors.verticalCenter: parent.verticalCenter
-                Label { width: parent.width; text: modelData.title; textFormat: Text.PlainText; truncationMode: TruncationMode.Fade }
-                Label { width: parent.width; text: modelData.type; textFormat: Text.PlainText; color: Theme.secondaryColor; font.pixelSize: Theme.fontSizeSmall }
+                Label { width: parent.width; text: model.itemTitle; textFormat: Text.PlainText; truncationMode: TruncationMode.Fade }
+                Label { width: parent.width; text: model.itemType; textFormat: Text.PlainText; color: Theme.secondaryColor; font.pixelSize: Theme.fontSizeSmall }
             }
             onClicked: {
-                var itemId=modelData.id
+                var itemId=model.itemId
                 passBackend.loadDetail(itemId)
                 pageStack.push(Qt.resolvedUrl("DetailPage.qml"))
             }
