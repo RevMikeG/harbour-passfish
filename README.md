@@ -1,4 +1,4 @@
-# Passfish 0.4.0 — private development preview
+# Passfish 0.4.1 — private development preview
 
 Unofficial native Sailfish OS client for Proton Pass using separately installed official Pass CLI.
 Not affiliated with Proton. GPL-3.0-or-later.
@@ -63,6 +63,14 @@ using Move to trash (with a remorse countdown). No permanent deletion is impleme
 restore from trash using another Proton Pass client. All writes require the unlocked
 backend gate, and edit/trash verify the target is an active login. After a timeout or
 uncertain write outcome, refresh before attempting the operation again.
+
+## Search (0.4.1)
+
+The item search field lives outside the replaceable result-list header. Filtering is
+debounced by 250 milliseconds so continuous typing, deletion and clearing do not
+rebuild the search input. The filter is local and case-insensitive; it searches
+item titles and types only. Search text is cleared when the vault is cleared or
+the application goes into the background.
 
 ## Generator, authentication codes, secure notes and clipboard (0.4.0)
 

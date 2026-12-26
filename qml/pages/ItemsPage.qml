@@ -8,25 +8,60 @@ Page {
     property bool creating: false
     property bool creatingNote: false
     function clearCreate() { creating=false; creatingNote=false }
+    function clearSearch() {
+        searchField.text=""
+        searchDelay.stop()
+        query=""
+    }
     onStatusChanged: if(status===PageStatus.Deactivating) clearCreate()
     Connections {
         target: Qt.application
-        onStateChanged: if(Qt.application.state!==Qt.ApplicationActive) page.clearCreate()
+        onStateChanged: if(Qt.application.state!==Qt.ApplicationActive) {
+            page.clearCreate()
+            page.clearSearch()
+        }
     }
     Connections {
         target: passBackend
-        onChanged: if(!passBackend.vaultSelected) page.clearCreate()
+        onChanged: if(!passBackend.vaultSelected) {
+            page.clearCreate()
+            page.clearSearch()
+        }
         onMutationSucceeded: if(kind==="create-login" || kind==="create-note") page.clearCreate()
     }
     property var filtered: passBackend.items.filter(function(i) {
         return (i.title + " " + i.type).toLowerCase().indexOf(query.toLowerCase()) >= 0
     })
+    // The search editor must outlive result-model resets. A ListView header
+    // can be rebuilt as its model changes, which interrupts keyboard input.
+    Timer {
+        id: searchDelay
+        interval: 250
+        repeat: false
+        onTriggered: page.query=searchField.text
+    }
+    Column {
+        id: searchBar
+        anchors.top: parent.top
+        width: parent.width
+        PageHeader { title: page.vaultTitle }
+        SearchField {
+            id: searchField
+            width: parent.width
+            visible: !page.creating && !page.creatingNote
+            placeholderText: "Search items"
+            inputMethodHints: Qt.ImhNoPredictiveText
+            onTextChanged: searchDelay.restart()
+        }
+    }
     SilicaListView {
-        anchors.fill: parent
+        anchors.top: searchBar.bottom
+        anchors.bottom: parent.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
         model: page.filtered
         header: Column {
             width: parent.width
-            PageHeader { title: page.vaultTitle }
             Column {
                 width: parent.width
                 visible: page.creating && passBackend.vaultSelected
@@ -105,7 +140,6 @@ Page {
                 }
                 Button { anchors.horizontalCenter: parent.horizontalCenter; text: "Cancel"; onClicked: page.clearCreate() }
             }
-            SearchField { width: parent.width; placeholderText: "Search items"; onTextChanged: page.query=text }
             Label {
                 x: Theme.horizontalPageMargin
                 width: parent.width - 2*Theme.horizontalPageMargin
