@@ -1,4 +1,4 @@
-# Passfish 0.6.0 — private development preview
+# Passfish 0.6.1 — private development preview
 
 Unofficial native Sailfish OS client for Proton Pass using separately installed official Pass CLI.
 Not affiliated with Proton. GPL-3.0-or-later.
@@ -158,7 +158,7 @@ For 0.4.0 device testing, use a disposable login and note: generate a random pas
 For 0.5.0 device testing: open an existing alias, copy it, start a login from it, create a disposable alias directly, create one from a new login draft, confirm the aliases in the official client, and verify forwarding using a harmless test email.
 
 
-## 0.6.0: Passfish keyboard (private development preview)
+## 0.6.x: Passfish keyboard (private development preview)
 
 The keyboard is a separate, manually selected Sailfish Maliit layout, inspired by
 [keepass-kbd](https://github.com/solboki/keepass-kbd). No stock keyboard files are replaced.
@@ -182,6 +182,11 @@ destination and tap Insert; ABC returns to the normal keyboard.
   Disable it from the Vaults pulley. The existing five-minute inactivity gate applies.
 - A D-Bus bridge checks the caller UID/PID and root-owned Maliit executable identity
   before forwarding only keyboard operations to the existing private backend socket.
+  On Sailfish 5.2, the Qt5 booster is accepted only when its executable is root-owned,
+  the caller command line identifies Maliit, and its executable mapping matches the
+  root-owned installed /usr/bin/maliit-server device and inode. The generic booster
+  and invoker are not blanket-authorised. This is not an unspoofable attestation of
+  code execution: a malicious same-UID process remains outside the security model.
   A keyboard cannot enable its own access. This is defence in depth, not a security
   boundary against another compromised process or QML layout running as the same user.
 - The mini keyboard supports printable ASCII lock codes/search. Other codes can be
@@ -196,3 +201,8 @@ Do not loosen the allowlist or socket permissions.
 Device tests: verify layout selection, unlock with wrong and correct dummy codes,
 search, insert each field, reject password into a non-sensitive input, cancel/expire
 confirmation, switch keyboard, lock, disable access and restart the backend.
+
+0.6.1 caller identity fixture test (Linux C++11):
+
+    g++ -std=c++11 -Wall -Wextra tests/test_keyboardcaller.cpp -o /tmp/passfish-keyboard-test
+    /tmp/passfish-keyboard-test

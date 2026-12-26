@@ -31,6 +31,8 @@
 #include <QDBusMessage>
 #include <QDBusReply>
 #include <QElapsedTimer>
+#include <QFile>
+#include "keyboardcaller.h"
 #include <sys/stat.h>
 #include <sys/resource.h>
 
@@ -662,14 +664,41 @@ private:
         char path[4096]; ssize_t n=readlink(proc.constData(),path,sizeof(path)-1);
         if(n<=0 || n>=ssize_t(sizeof(path)-1)) return false;
         path[n]=0;
-        // Exact paths only. An unknown installation fails closed.
-        if(std::strcmp(path,"/usr/bin/maliit-server")!=0 &&
-           std::strcmp(path,"/usr/libexec/maliit-server")!=0 &&
-           std::strcmp(path,"/usr/lib64/maliit/maliit-server")!=0) return false;
+        // Sailfish can run /usr/bin/maliit-server inside the Qt5 booster.
+        // Do not trust invoker, a generic booster, or the process title alone.
+        const bool direct=std::strcmp(path,"/usr/bin/maliit-server")==0 ||
+            std::strcmp(path,"/usr/libexec/maliit-server")==0 ||
+            std::strcmp(path,"/usr/lib64/maliit/maliit-server")==0;
+        const bool boosted=std::strcmp(path,"/usr/libexec/mapplauncherd/booster-qt5")==0;
+        if(!direct && !boosted) return false;
         struct stat installed,actual;
-        return stat(path,&installed)==0 && stat(proc.constData(),&actual)==0 &&
-            S_ISREG(installed.st_mode) && installed.st_uid==0 && !(installed.st_mode&0022) &&
-            installed.st_dev==actual.st_dev && installed.st_ino==actual.st_ino;
+        if(stat(path,&installed)!=0 || stat(proc.constData(),&actual)!=0 ||
+           !KeyboardCaller::trustedFile(installed) ||
+           installed.st_dev!=actual.st_dev || installed.st_ino!=actual.st_ino)
+            return false;
+        if(direct) return true;
+        const QByteArray procDir=QByteArray("/proc/")+QByteArray::number(pid.value());
+        QFile cmd(QString::fromLatin1(procDir+"/cmdline"));
+        if(!cmd.open(QIODevice::ReadOnly)) return false;
+        const QByteArray title=cmd.read(4097);
+        if(title.size()>4096 || !KeyboardCaller::isMaliitCommand(
+                std::string(title.constData(),static_cast<size_t>(title.size())))) return false;
+        struct stat server;
+        if(stat("/usr/bin/maliit-server",&server)!=0 || !KeyboardCaller::trustedFile(server))
+            return false;
+        QFile maps(QString::fromLatin1(procDir+"/maps"));
+        if(!maps.open(QIODevice::ReadOnly)) return false;
+        // Bounded read; no credentials, process maps or argument text are logged.
+        qint64 total=0;
+        while(total<2*1024*1024) {
+            const QByteArray line=maps.readLine(8192);
+            if(line.isEmpty() || !line.endsWith('\n')) break;
+            total+=line.size();
+            if(KeyboardCaller::isMaliitMapping(
+                    std::string(line.constData(),static_cast<size_t>(line.size()-1)),server))
+                return true;
+        }
+        return false;
     }
 };
 
