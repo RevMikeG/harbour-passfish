@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="86" height="86" viewBox="0 0 86 86">
+  <title>Passfish — circular fish and keyhole</title>
+  <desc>An ivory fish with a keyhole cut out of its body on a blue-to-violet circle.</desc>
+  <defs>
+    <linearGradient id="ocean" x1="12.8064" y1="73.1937" x2="73.1934" y2="12.8067" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#28479E"/>
+      <stop offset="1" stop-color="#8456D9"/>
+    </linearGradient>
+  </defs>
+  <!-- Circular 86px silhouette from the supplied Sailfish template. -->
+  <circle cx="43" cy="43" r="42.7" fill="url(#ocean)"/>
+  <!-- Original fish silhouette, with a negative-space keyhole. -->
+  <path fill="#F7FAFF" fill-rule="evenodd" d="
+    M 13.5,26.8
+    Q 13.5,25.1 15.1,25.9
+    L 29.0,33.5
+    C 36.9,22.8 49.7,21.1 61.2,29.1
+    C 66.8,33.0 70.6,38.0 73.3,43.0
+    C 70.6,48.0 66.8,53.0 61.2,56.9
+    C 49.7,64.9 36.9,63.2 29.0,52.5
+    L 15.1,60.1
+    Q 13.5,60.9 13.5,59.2
+    L 13.5,26.8 Z
+    M 48.3,32.7
+    A 6.4,6.4 0 0 0 45.1,44.6
+    L 43.0,53.2
+    Q 42.8,54.0 43.7,54.0
+    H 52.9
+    Q 53.8,54.0 53.6,53.2
+    L 51.5,44.6
+    A 6.4,6.4 0 0 0 48.3,32.7 Z"/>
+</svg>

@@ -1,4 +1,4 @@
-# Passfish 0.7.1 — private development preview
+# Passfish 0.7.2 — private development preview
 
 Unofficial native Sailfish OS client for Proton Pass using separately installed official Pass CLI.
 Not affiliated with Proton. GPL-3.0-or-later.
@@ -267,3 +267,12 @@ Device test with synthetic entries: example.com and example.org, same title
 in multiple vaults, HTTPS vs HTTP, different ports, and a lookalike host,
 then verify match ranking, stop/resume, private browsing caveat, and explicit
 field confirmation. The standard CLI URL-field output needs device validation.
+
+## 0.7.2 launcher icon
+
+Original fish/keyhole artwork on the circular 86×86 Sailfish icon silhouette,
+inspired by the user-supplied Sailfish Apps icon templates (CC BY 3.0).
+The circle's geometry follows the template; no Jolla or Proton logo is used.
+The editable SVG master is in `icons/harbour-passfish.svg`. PNGs are rendered
+at 86, 108, 128 and 172 pixels and installed in hicolor with the existing
+`Icon=harbour-passfish` desktop entry. No backend or authentication changes.

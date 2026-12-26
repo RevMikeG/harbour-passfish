@@ -26,3 +26,15 @@ keyboardhandler.files = keyboard/PassfishInputHandler.qml
 keyboardbus.path = /usr/share/dbus-1/services
 keyboardbus.files = keyboard/org.passfish.Keyboard.service
 INSTALLS += keyboardlayout keyboardhandler keyboardbus
+
+# Launcher artwork: install the appropriate asset for each Sailfish display density.
+DISTFILES += icons/harbour-passfish.svg icons/86x86/harbour-passfish.png icons/108x108/harbour-passfish.png icons/128x128/harbour-passfish.png icons/172x172/harbour-passfish.png
+icon86.path = /usr/share/icons/hicolor/86x86/apps
+icon86.files = icons/86x86/harbour-passfish.png
+icon108.path = /usr/share/icons/hicolor/108x108/apps
+icon108.files = icons/108x108/harbour-passfish.png
+icon128.path = /usr/share/icons/hicolor/128x128/apps
+icon128.files = icons/128x128/harbour-passfish.png
+icon172.path = /usr/share/icons/hicolor/172x172/apps
+icon172.files = icons/172x172/harbour-passfish.png
+INSTALLS += icon86 icon108 icon128 icon172
