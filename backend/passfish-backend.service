@@ -1,0 +1,10 @@
+[Unit]
+Description=Passfish development backend
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/share/harbour-passfish/backend/service.py
+Restart=no
+UMask=0077
+LimitCORE=0
+[Install]
+WantedBy=default.target

@@ -2,10 +2,18 @@
 #include <QGuiApplication>
 #include <QQuickView>
 #include <QQmlContext>
-#include <QProcess>
-#include <QProcessEnvironment>
-#include <QFileInfo>
-#include <QDir>
+#include <QLocalSocket>
+#include <QByteArray>
+#include <QStringList>
+#include <unistd.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <poll.h>
+#include <termios.h>
+#include <signal.h>
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
 #include <QJsonDocument>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -38,24 +46,24 @@ public:
         cancel();
         vv.clear(); ii.clear(); dd.clear(); hidePassword();
         selectedShare.clear(); selectedItem.clear();
-        run("vaults", {"vault","list","--output","json"});
+        run("vaults");
     }
     Q_INVOKABLE void loadItems(const QString &share) {
         if (!contains(vv,"shareId",share)) return;
         cancel();
         ii.clear(); dd.clear(); hidePassword();
         selectedShare=share; selectedItem.clear();
-        run("items", {"item","list","--share-id",share,"--filter-state","active","--output","json"});
+        run("items");
     }
     Q_INVOKABLE void loadDetail(const QString &id) {
         if (!contains(ii,"id",id) || selectedShare.isEmpty()) return;
         cancel(); dd.clear(); hidePassword(); selectedItem=id;
-        run("detail", detailArgs());
+        run("detail");
     }
     Q_INVOKABLE void revealPassword() {
         if (selectedShare.isEmpty() || selectedItem.isEmpty() || dd.isEmpty() || busy()) return;
         hidePassword();
-        run("reveal", detailArgs());
+        run("reveal");
     }
     Q_INVOKABLE void hidePassword() {
         expiry.stop(); pw.clear();
@@ -72,7 +80,7 @@ public:
     }
     Q_INVOKABLE void lockSession() {
         suspend();
-        run("lock", {"session","lock"});
+        run("lock");
     }
 
 signals:
@@ -82,7 +90,8 @@ private:
     QVariantList vv,ii;
     QVariantMap dd;
     QString pw,msg,selectedShare,selectedItem,task;
-    QProcess *active=nullptr;
+    QLocalSocket *active=nullptr;
+    QByteArray buffer;
     QTimer expiry;
 
     static bool contains(const QVariantList &list,const QString &key,const QString &val) {
@@ -91,66 +100,57 @@ private:
             if(entry.toMap().value(key).toString()==val) return true;
         return false;
     }
-    QStringList detailArgs() const {
-        return {"item","view","--share-id",selectedShare,"--item-id",selectedItem,"--output","json"};
-    }
+    void resetBuffer() { buffer.fill(0); buffer.clear(); }
     void cancel() {
+        resetBuffer();
         if(!active) return;
-        QProcess *p=active; active=nullptr;
+        QLocalSocket *p=active; active=nullptr;
         disconnect(p,nullptr,this,nullptr);
-        p->kill(); p->deleteLater();
+        p->abort(); p->deleteLater();
     }
-    void fail(QProcess *p, const QString &message) {
+    void fail(QLocalSocket *p, const QString &message) {
         if(active!=p) return;
-        active=nullptr;
-        disconnect(p,nullptr,this,nullptr);
-        if(p->state()!=QProcess::NotRunning) p->kill();
-        p->deleteLater(); msg=message; emit changed();
+        cancel(); msg=message; emit changed();
     }
-    void run(const QString &kind,const QStringList &args) {
+    void run(const QString &kind) {
         cancel();
-        const QString base=QDir::homePath()+"/protonpass-test";
-        const QString binary=base+"/bin/pass-cli";
-        if(!QFileInfo(binary).isExecutable() || !QFileInfo(base+"/session").isDir()) {
-            msg="Verified CLI or development session is missing. Complete terminal setup first."; emit changed(); return;
-        }
         if(QGuiApplication::applicationState()!=Qt::ApplicationActive) {
             msg="Return to Passfish and refresh."; emit changed(); return;
         }
-        QProcessEnvironment env=QProcessEnvironment::systemEnvironment();
-        for(const QString &key : env.keys()) if(key.startsWith("PROTON_PASS_")) env.remove(key);
-        env.insert("PROTON_PASS_SESSION_DIR",base+"/session");
-        env.insert("PROTON_PASS_KEY_PROVIDER","keyring");
-        env.insert("PROTON_PASS_LINUX_KEYRING","kernel");
-        env.insert("PROTON_PASS_NO_UPDATE_CHECK","1");
-        QProcess *p=new QProcess(this);
+        QJsonObject req{{"kind",kind}};
+        if(kind=="items" || kind=="detail" || kind=="reveal") req.insert("share",selectedShare);
+        if(kind=="detail" || kind=="reveal") req.insert("item",selectedItem);
+        const QByteArray request=QJsonDocument(req).toJson(QJsonDocument::Compact)+"\n";
+        QLocalSocket *p=new QLocalSocket(this);
         active=p; task=kind;
-        p->setProcessEnvironment(env);
-        p->setWorkingDirectory(base);
-        p->setProgram(binary);
-        p->setArguments(args);
-        p->setStandardInputFile(QProcess::nullDevice());
-        msg="Contacting Proton Pass…"; emit changed();
-        connect(p,&QProcess::errorOccurred,this,[this,p](QProcess::ProcessError){
-            fail(p,"Could not execute Pass CLI. Check the terminal session.");
+        msg="Contacting Passfish backend…"; emit changed();
+        connect(p,&QLocalSocket::connected,this,[this,p,request](){
+            if(active==p) p->write(request);
         });
-        connect(p,static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished),this,
-                [this,p,kind](int code,QProcess::ExitStatus status){
+        connect(p,static_cast<void (QLocalSocket::*)(QLocalSocket::LocalSocketError)>(&QLocalSocket::error),this,
+                [this,p](QLocalSocket::LocalSocketError){
+            fail(p,"Backend unavailable. Start passfish-backend.service and sign in from the terminal.");
+        });
+        connect(p,&QLocalSocket::disconnected,this,[this,p](){
+            if(active==p) fail(p,"Backend disconnected before replying.");
+        });
+        connect(p,&QLocalSocket::readyRead,this,[this,p,kind](){
             if(active!=p) return;
-            if(code!=0 || status!=QProcess::NormalExit) {
-                fail(p,"Request failed. Check whether your development session is locked or expired.");
-                return;
-            }
-            QByteArray bytes=p->readAllStandardOutput();
-            active=nullptr; p->deleteLater();
-            if(kind=="lock"){ msg="Session locked. Unlock in the terminal, then refresh."; emit changed(); return; }
+            buffer.append(p->readAll());
+            if(buffer.size()>8*1024*1024){ fail(p,"Backend response too large."); return; }
+            if(!buffer.contains('\n')) return;
             QJsonParseError err;
-            const QJsonDocument doc=QJsonDocument::fromJson(bytes,&err);
-            bytes.fill(0); bytes.clear();
+            const QJsonDocument doc=QJsonDocument::fromJson(buffer,&err);
+            cancel();
             if(err.error!=QJsonParseError::NoError || !doc.isObject()) {
-                msg="Unexpected CLI response. No data was displayed."; emit changed(); return;
+                msg="Unexpected backend response."; emit changed(); return;
             }
-            const QJsonObject root=doc.object();
+            const QJsonObject envelope=doc.object();
+            if(!envelope.value("ok").toBool()){
+                msg=envelope.value("error").toString("Backend request failed."); emit changed(); return;
+            }
+            if(kind=="lock"){ msg="Session locked. Unlock in the terminal, then refresh."; emit changed(); return; }
+            const QJsonObject root=envelope.value("data").toObject();
             bool ok=true;
             if(kind=="vaults"){
                 if(!root.value("vaults").isArray()) ok=false;
@@ -184,11 +184,74 @@ private:
             msg=ok?QString():QString("Unexpected or unsupported item response."); emit changed();
         });
         QTimer::singleShot(30000,p,[this,p](){ if(active==p) fail(p,"Request timed out."); });
-        p->start();
+        p->connectToServer(QString("/run/user/%1/passfish/backend.sock").arg(static_cast<unsigned long>(getuid())));
     }
 };
 
+// Terminal-only bootstrap to the same backend. The official CLI retains
+// interactive control through its PTY; nothing is passed as a credential argument.
+static volatile sig_atomic_t interrupted=0;
+static void onInterrupt(int) { interrupted=1; }
+static bool writeAll(int fd,const char *b, size_t size,bool socketOutput) {
+    while(size>0){
+        ssize_t n=socketOutput ? send(fd,b,size,MSG_NOSIGNAL) : write(fd,b,size);
+        if(n<0 && errno==EINTR && !interrupted) continue;
+        if(n<=0) return false;
+        b+=n; size-=size_t(n);
+    }
+    return true;
+}
+static int terminalCommand(const char *kind) {
+    if(!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO)){
+        std::fputs("Use an interactive terminal.\n",stderr); return 1;
+    }
+    int fd=socket(AF_UNIX,SOCK_STREAM,0);
+    if(fd<0) return 1;
+    sockaddr_un addr; std::memset(&addr,0,sizeof(addr)); addr.sun_family=AF_UNIX;
+    std::snprintf(addr.sun_path,sizeof(addr.sun_path),"/run/user/%lu/passfish/backend.sock",
+                  static_cast<unsigned long>(getuid()));
+    if(::connect(fd,reinterpret_cast<sockaddr *>(&addr),sizeof(addr))<0){
+        std::fputs("Start passfish-backend.service first.\n",stderr); close(fd); return 1;
+    }
+    char request[96];
+    const int requestSize=std::snprintf(request,sizeof(request),"{\"kind\":\"%s\"}\n",kind);
+    if(requestSize<0 || requestSize>=int(sizeof(request)) ||
+        !writeAll(fd,request,size_t(requestSize),true)){ close(fd); return 1; }
+    struct termios previous,hidden;
+    if(tcgetattr(STDIN_FILENO,&previous)!=0){ close(fd); return 1; }
+    hidden=previous; hidden.c_lflag &= ~ECHO;
+    if(tcsetattr(STDIN_FILENO,TCSANOW,&hidden)!=0){ close(fd); return 1; }
+    struct sigaction sa; std::memset(&sa,0,sizeof(sa)); sa.sa_handler=onInterrupt;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGINT,&sa,nullptr); sigaction(SIGTERM,&sa,nullptr); sigaction(SIGHUP,&sa,nullptr);
+    char buf[4096];
+    while(!interrupted){
+        pollfd fds[2]={{fd,POLLIN,0},{STDIN_FILENO,POLLIN,0}};
+        int ret=poll(fds,2,-1);
+        if(ret<0){ if(errno==EINTR && !interrupted) continue; break; }
+        if(fds[0].revents&POLLIN){
+            ssize_t n=read(fd,buf,sizeof(buf));
+            if(n<=0 || !writeAll(STDOUT_FILENO,buf,size_t(n),false)) break;
+        } else if(fds[0].revents&(POLLHUP|POLLERR|POLLNVAL)) break;
+        if(fds[1].revents&POLLIN){
+            ssize_t n=read(STDIN_FILENO,buf,sizeof(buf));
+            if(n<=0 || !writeAll(fd,buf,size_t(n),true)) break;
+            std::memset(buf,0,sizeof(buf));
+        } else if(fds[1].revents&(POLLHUP|POLLERR|POLLNVAL)) break;
+    }
+    std::memset(buf,0,sizeof(buf));
+    tcsetattr(STDIN_FILENO,TCSANOW,&previous);
+    close(fd);
+    return interrupted?1:0;
+}
+
 int main(int argc,char *argv[]) {
+    if(argc==2){
+        if(std::strcmp(argv[1],"--service-login")==0) return terminalCommand("login");
+        if(std::strcmp(argv[1],"--service-unlock")==0) return terminalCommand("unlock");
+        if(std::strcmp(argv[1],"--service-create-lock")==0) return terminalCommand("create-lock");
+        if(std::strcmp(argv[1],"--service-logout")==0) return terminalCommand("logout");
+    }
     QScopedPointer<QGuiApplication> app(SailfishApp::application(argc,argv));
     QCoreApplication::setApplicationName("harbour-passfish");
     QScopedPointer<QQuickView> view(SailfishApp::createView());

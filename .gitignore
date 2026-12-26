@@ -15,3 +15,6 @@ Makefile
 *.pfx
 *.json
 !tests/*.json
+__pycache__/
+*.py[cod]
+/service-session/

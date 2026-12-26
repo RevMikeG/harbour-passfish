@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-X-Nemo-Application-Type=silica-qt5
+X-Nemo-Application-Type=no-invoker
 Name=Passfish (Development)
-Exec=harbour-passfish
+Exec=/usr/bin/harbour-passfish
 Icon=harbour-passfish
 [X-Sailjail]
 Sandboxing=Disabled
