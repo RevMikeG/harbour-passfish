@@ -1,4 +1,4 @@
-# Passfish 0.7.2 — private development preview
+# Passfish 0.7.3 — private development preview
 
 Unofficial native Sailfish OS client for Proton Pass using separately installed official Pass CLI.
 Not affiliated with Proton. GPL-3.0-or-later.
@@ -276,3 +276,29 @@ The circle's geometry follows the template; no Jolla or Proton logo is used.
 The editable SVG master is in `icons/harbour-passfish.svg`. PNGs are rendered
 at 86, 108, 128 and 172 pixels and installed in hicolor with the existing
 `Icon=harbour-passfish` desktop entry. No backend or authentication changes.
+
+
+## 0.7.3 native secure storage capability probe
+
+This release deliberately does not migrate or change any Proton session or
+encryption key. The device has Sailfish Secrets but does not advertise the
+freedesktop Secret Service expected by the Proton CLI D-Bus provider.
+
+To validate the native device-lock-backed storage independently using only
+32 disposable random bytes (enable a device security code first), run as
+the regular device user, not root:
+
+    harbour-passfish --native-storage-probe-write
+    harbour-passfish --native-storage-probe-read
+
+Compare the printed SHA-256 fingerprints. Reboot, unlock the phone, and run
+the read command again. It should report the same fingerprint. Finally:
+
+    harbour-passfish --native-storage-probe-delete
+
+The probe uses native standalone device-lock encryption with OwnerOnlyMode,
+DeviceLockRelock, and system-mediated authentication; there is no file
+fallback or actual Proton session access. Only the probe fingerprint is
+printed, not the dummy bytes. Qt/Sailfish runtime verification is required.
+Success does not establish resistance to all same-UID attacks or demonstrate
+that the CLI itself can restore its session; that is a separate next step.

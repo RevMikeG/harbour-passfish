@@ -1,9 +1,10 @@
 TEMPLATE = app
 TARGET = harbour-passfish
 QT += core gui qml quick network dbus
-CONFIG += sailfishapp c++11
-SOURCES += src/main.cpp
-HEADERS += src/keyboardcaller.h
+CONFIG += sailfishapp c++11 link_pkgconfig
+PKGCONFIG += sailfishsecrets
+SOURCES += src/main.cpp src/secureprobe.cpp
+HEADERS += src/keyboardcaller.h src/secureprobe.h
 DISTFILES += tests/test_keyboardcaller.cpp tests/test_keyboard_search.js
 DISTFILES += qml/harbour-passfish.qml qml/pages/VaultsPage.qml qml/pages/ItemsPage.qml qml/pages/DetailPage.qml harbour-passfish.desktop rpm/harbour-passfish.spec README.md COPYING backend/service.py backend/passfish-backend.service tests/test_backend.py
 appqml.path = /usr/share/harbour-passfish

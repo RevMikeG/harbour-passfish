@@ -33,6 +33,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include "keyboardcaller.h"
+#include "secureprobe.h"
 #include <sys/stat.h>
 #include <sys/resource.h>
 
@@ -716,6 +717,9 @@ static int keyboardBridgeMain(int argc,char *argv[]) {
 
 int main(int argc,char *argv[]) {
     if(argc==2){
+        if(std::strcmp(argv[1],"--native-storage-probe-write")==0) return secureProbeMain(argc,argv,"write");
+        if(std::strcmp(argv[1],"--native-storage-probe-read")==0) return secureProbeMain(argc,argv,"read");
+        if(std::strcmp(argv[1],"--native-storage-probe-delete")==0) return secureProbeMain(argc,argv,"delete");
         if(std::strcmp(argv[1],"--keyboard-bridge")==0) return keyboardBridgeMain(argc,argv);
         if(std::strcmp(argv[1],"--service-login")==0) return terminalCommand("login");
         if(std::strcmp(argv[1],"--service-unlock")==0) return terminalCommand("unlock");
