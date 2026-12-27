@@ -962,7 +962,9 @@ def keyring_metadata(lines, session_path):
     known = {"keyring-rs:" + scoped + "@ProtonPassCLI",
              "keyring-rs:cli-local-key@ProtonPassCLI",
              "keyring:ProtonPassCLI@" + scoped,
-             "keyring:ProtonPassCLI@cli-local-key"}
+             "keyring:ProtonPassCLI@cli-local-key",
+             "keyring:" + scoped + "@ProtonPassCLI",
+             "keyring:cli-local-key@ProtonPassCLI"}
     result = {"scoped": 0, "legacy": 0, "other": 0}
     for line in lines:
         fields = line.split(None, 8)

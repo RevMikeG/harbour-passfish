@@ -44,6 +44,12 @@ class BackendTests(unittest.TestCase):
         entries=["123 I--Q--- 1 perm 3f010000 1000 1000 user keyring:ProtonPassCLI@cli-local-key:"+scoped+": 43"]
         self.assertEqual(b.keyring_metadata(entries,path),{"scoped":1,"legacy":0,"other":0})
 
+    def test_confirmed_cli_282_keyring_format(self):
+        path="/home/defaultuser/.local/share/harbour-passfish/service-session/.session"
+        digest=b.hashlib.sha256(path.encode()).hexdigest()
+        rows=["123 I--Q--- 1 perm 3f010000 100000 100000 user keyring:cli-local-key:"+digest+"@ProtonPassCLI: 43"]
+        self.assertEqual(b.keyring_metadata(rows,path),{"scoped":1,"legacy":0,"other":0})
+
     def test_metadata_uses_cli_session_subdirectory(self):
         from unittest.mock import Mock, mock_open
         conn=Mock()

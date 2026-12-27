@@ -150,21 +150,30 @@ int nativeKeyMain(int argc,char *argv[]) {
     const QString canonical=QFileInfo(cliDir).canonicalFilePath();
     if(canonical.isEmpty()) return failure("session path");
     const QByteArray scoped="cli-local-key:"+QCryptographicHash::hash(canonical.toUtf8(),QCryptographicHash::Sha256).toHex();
-    const QByteArray names[2]={"keyring:ProtonPassCLI@"+scoped,
-                               "keyring-rs:"+scoped+"@ProtonPassCLI"};
+    // Keep existing record indices stable; 2 is confirmed on CLI 2.8.2.
+    const QByteArray names[3]={"keyring:ProtonPassCLI@"+scoped,
+                               "keyring-rs:"+scoped+"@ProtonPassCLI",
+                               "keyring:"+scoped+"@ProtonPassCLI"};
     QByteArray nonce;
     if(backup) {
         struct stat st;
         if(lstat(marker.constData(),&st)==0 || errno!=ENOENT)
             return failure("backup already enabled or marker inaccessible");
-        long ids[2]={search(names[0]),-1};
-        if(ids[0]<0 && errno!=ENOKEY) return failure("kernel search");
-        ids[1]=search(names[1]);
-        if(ids[1]<0 && errno!=ENOKEY) return failure("kernel search");
-        if((ids[0]>=0)==(ids[1]>=0)) return failure("expected exactly one scoped kernel key");
-        const int index=ids[0]>=0?0:1;
+        long id=-1;
+        int index=-1;
+        for(int i=0;i<3;++i) {
+            const long found=search(names[i]);
+            if(found<0) {
+                if(errno!=ENOKEY) return failure("kernel search");
+                continue;
+            }
+            if(index>=0) return failure("expected exactly one scoped kernel key");
+            id=found;
+            index=i;
+        }
+        if(index<0) return failure("expected exactly one scoped kernel key");
         Sensitive raw, record;
-        if(!readKey(ids[index],raw)) return failure("scoped kernel key not directly accessible or unsupported format");
+        if(!readKey(id,raw)) return failure("scoped kernel key not directly accessible or unsupported format");
         QFile random(QStringLiteral("/dev/urandom"));
         if(!random.open(QIODevice::ReadOnly) || (nonce=random.read(32)).size()!=32)
             return failure("random marker");
@@ -196,8 +205,8 @@ int nativeKeyMain(int argc,char *argv[]) {
         return 0;
     }
     if(!markerRead(marker,nonce)) return failure("backup not enabled for this session");
-    if(!absent(names[0]) || !absent(names[1]))
-        return failure("kernel key already present or search failed; no overwrite");
+    for(const QByteArray &name:names)
+        if(!absent(name)) return failure("kernel key already present or search failed; no overwrite");
     StoredSecretRequest request;
     request.setManager(&manager);
     request.setIdentifier(identifier);
@@ -209,11 +218,12 @@ int nativeKeyMain(int argc,char *argv[]) {
     if((record.data.size()!=70 && record.data.size()!=81)
        || !record.data.startsWith(magic+nonce)) return failure("backup marker mismatch");
     const int index=record.data.at(37)-'0';
-    if(index<0 || index>1) return failure("unsupported key name");
+    if(index<0 || index>2) return failure("unsupported key name");
     raw.data=record.data.mid(38);
     if(!validPayload(raw.data)) return failure("unsupported key format");
     // Recheck after the interactive prompt. Never replace an existing key.
-    if(!absent(names[0]) || !absent(names[1])) return failure("kernel key appeared; no overwrite");
+    for(const QByteArray &name:names)
+        if(!absent(name)) return failure("kernel key appeared; no overwrite");
     const long id=syscall(SYS_add_key,"user",names[index].constData(),raw.data.constData(),
                           size_t(raw.data.size()),long(KEY_SPEC_SESSION_KEYRING));
     if(id<0) return failure("kernel restore");

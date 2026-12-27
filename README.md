@@ -426,3 +426,9 @@ are based on its private `.session` subdirectory. Both directory layers
 are checked; the non-secret restore marker remains in the parent, where
 login/logout invalidation already operates. No credential format or
 authentication policy is changed.
+
+0.8.0-4 adds the scoped key label confirmed on the test device for
+Proton CLI 2.8.2: `keyring:cli-local-key:<sha256(canonical .session)>@ProtonPassCLI`.
+Backup still requires exactly one matching directly linked key; restore
+refuses to overwrite any supported scoped label. Existing record indices
+are retained.
