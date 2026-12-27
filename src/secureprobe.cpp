@@ -37,7 +37,7 @@ void fingerprint(QByteArray &data) {
 }
 
 static int probeMain(int argc,char *argv[],const char *action,bool collection,
-                     bool stableIdentity,bool customLock) {
+                     bool stableIdentity,bool customLock,bool serviceContext=false) {
     QCoreApplication app(argc,argv);
     QCoreApplication::setApplicationName("harbour-passfish");
     struct rlimit limit={0,0};
@@ -50,7 +50,8 @@ static int probeMain(int argc,char *argv[],const char *action,bool collection,
     // A fixed test-only name. No arbitrary read/write interface and no production
     // key or session material is accepted, generated or returned by this command.
     // The native SQLCipher plugin requires 1–31 ASCII alphanumeric characters.
-    const QString collectionName=customLock ? QStringLiteral("PassfishCustomProbeV3")
+    const QString collectionName=serviceContext ? QStringLiteral("PassfishServiceProbeV4")
+        : customLock ? QStringLiteral("PassfishCustomProbeV3")
         : stableIdentity ? QStringLiteral("PassfishDeviceProbeV3")
         : QStringLiteral("PassfishNativeProbeV2");
     const QString encryptedPlugin=SecretManager::DefaultEncryptedStoragePluginName;
@@ -163,7 +164,7 @@ int secureProbeMain(int argc,char *argv[],const char *action,bool collection) {
 // The daemon may identify a caller by its whole command line. Select only
 // fixed probe operations through stdin so argv is identical across calls.
 // This input is NOT a passphrase; all authentication remains system-mediated.
-int secureStableProbeMain(int argc,char *argv[]) {
+int secureStableProbeMain(int argc,char *argv[],bool serviceContext) {
     char input[32]={0};
     if(!std::fgets(input,sizeof(input),stdin)) return 1;
     const size_t length=std::strlen(input);
@@ -171,9 +172,9 @@ int secureStableProbeMain(int argc,char *argv[]) {
     input[length-1]='\0';
     const bool custom=std::strncmp(input,"custom-",7)==0;
     const bool device=std::strncmp(input,"device-",7)==0;
-    if(!custom && !device) return 1;
+    if((!custom && !device) || (serviceContext && !custom)) return 1;
     const char *action=input+7;
     if(std::strcmp(action,"write")!=0 && std::strcmp(action,"read")!=0
        && std::strcmp(action,"delete")!=0) return 1;
-    return probeMain(argc,argv,action,true,true,custom);
+    return probeMain(argc,argv,action,true,true,custom,serviceContext);
 }

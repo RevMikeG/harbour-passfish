@@ -1,4 +1,4 @@
-# Passfish 0.7.3 — private development preview
+# Passfish 0.8.0 — private development preview
 
 Unofficial native Sailfish OS client for Proton Pass using separately installed official Pass CLI.
 Not affiliated with Proton. GPL-3.0-or-later.
@@ -357,3 +357,29 @@ Both collections use OwnerOnlyMode and the native encrypted storage plugin.
 Neither changes the original probes or any Proton session data. A successful
 test establishes storage persistence only for that invocation context;
 production application identity and authentication still need validation.
+
+## 0.8.0-1 backend-context persistence test
+
+The custom-lock collection probe passed in a regular terminal, including after
+reboot. This release validates a distinct disposable collection from the
+actual systemd user backend context, with a stable helper invocation. It also
+counts matching Proton keyring metadata entries in /proc/keys (never reads or
+prints actual key bytes or arbitrary descriptions).
+
+    systemctl --user daemon-reload
+    systemctl --user restart passfish-backend.service
+    harbour-passfish --service-storage-probe-write
+    harbour-passfish --service-storage-probe-read
+
+Choose a disposable custom passphrase via the Sailfish prompt. Reboot and
+unlock the phone, ensure the backend is active, and repeat only the read.
+After an ordinary Proton sign-in through Passfish, run:
+
+    harbour-passfish --service-keyring-check
+
+Cleanup of only the new dummy collection:
+
+    harbour-passfish --service-storage-probe-delete
+
+No real key migration, storage or recovery has been implemented. The CLI
+provider remains kernel keyring; a backend restart can still require login.

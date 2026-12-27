@@ -947,6 +947,61 @@ def keyboard_operation(conn, req):
     except (ValueError,TypeError,AttributeError,KeyError,UnicodeError):
         keyboard_reply(conn,error="Requested login field is unavailable or unsupported.")
 
+# Diagnostics only. Never read a kernel key's payload, start Proton, or print
+# arbitrary key descriptions. The known description is derived from the
+# private session directory and current upstream CLI source.
+def keyring_metadata(lines, session_path):
+    scoped = "cli-local-key:" + hashlib.sha256(os.fsencode(session_path)).hexdigest()
+    known = {"keyring-rs:" + scoped + "@ProtonPassCLI",
+             "keyring-rs:cli-local-key@ProtonPassCLI"}
+    result = {"scoped": 0, "legacy": 0, "other": 0}
+    for line in lines:
+        fields = line.split(None, 8)
+        if len(fields) != 9 or fields[7] != "user":
+            continue
+        desc = fields[8].split(": ", 1)[0].strip()
+        if desc in known:
+            result["scoped" if scoped in desc else "legacy"] += 1
+        elif "ProtonPassCLI" in desc and "cli-local-key" in desc:
+            result["other"] += 1
+    return result
+
+PROBE_ACTIONS = frozenset(("storage-probe-write", "storage-probe-read", "storage-probe-delete"))
+
+def service_diagnostic(conn, kind):
+    # Only fixed-size status information leaves the service. No real key
+    # material is accessed, transited or cached.
+    if kind == "keyring-check":
+        try:
+            with open("/proc/keys", encoding="utf-8", errors="replace") as stream:
+                data = keyring_metadata(stream, str(SESSION.resolve()))
+            message = ("Proton kernel key metadata: scoped=%d legacy=%d other=%d"
+                       % (data["scoped"], data["legacy"], data["other"]))
+        except (OSError, ValueError):
+            message = "FAIL kernel key metadata unavailable"
+    elif kind in PROBE_ACTIONS:
+        action = kind.rsplit("-", 1)[1]
+        try:
+            output = subprocess.run([APP, "--native-service-collection-probe"],
+                                    input=("custom-" + action + "\n").encode(),
+                                    env=environment(), stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, timeout=200, check=False)
+            # Forward only the exact dummy probe fingerprint or delete result.
+            line = output.stdout.strip()
+            if output.returncode == 0 and (
+                    re.fullmatch(rb"PASS native probe fingerprint: [0-9a-f]{64}", line)
+                    or line == b"PASS native collection probe deleted"):
+                message = line.decode("ascii")
+            else:
+                error = re.search(rb"FAIL native probe [a-z ]+ \(error ([0-9]{1,4})\)", output.stderr)
+                message = ("FAIL service native probe (error " + error.group(1).decode() + ")"
+                           if error else "FAIL service native probe")
+        except (OSError, subprocess.TimeoutExpired):
+            message = "FAIL service native probe unavailable or timed out"
+    else:
+        return
+    conn.sendall((message + "\r\n").encode("ascii"))
+
 def main():
     if UID == 0:
         raise RuntimeError("Must run as normal user")
@@ -988,6 +1043,8 @@ def main():
                         req = request(conn)
                         if isinstance(req.get("kind"),str) and req["kind"].startswith("kbd-"):
                             keyboard_operation(conn,req)
+                        elif set(req) == {"kind"} and (req["kind"] == "keyring-check" or req["kind"] in PROBE_ACTIONS):
+                            service_diagnostic(conn, req["kind"])
                         elif req.get("kind") in GUI_ACTIONS and set(req) == {"kind"}:
                             gui_terminal(conn, req["kind"])
                         elif req.get("kind") in INTERACTIVE and set(req) == {"kind"}:

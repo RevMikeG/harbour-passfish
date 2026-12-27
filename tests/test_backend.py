@@ -14,6 +14,30 @@ b = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(b)
 
 class BackendTests(unittest.TestCase):
+    def test_keyring_metadata_only(self):
+        path="/home/defaultuser/.local/share/harbour-passfish/service-session"
+        scoped=b.hashlib.sha256(path.encode()).hexdigest()
+        rows=[
+            "01234567 I--Q--- 1 perm 3f010000 1000 1000 user keyring-rs:cli-local-key:"+scoped+"@ProtonPassCLI: 43",
+            "01234568 I--Q--- 1 perm 3f010000 1000 1000 user keyring-rs:cli-local-key@ProtonPassCLI: 43",
+            "01234569 I--Q--- 1 perm 3f010000 1000 1000 user keyring-rs:cli-local-key:other@ProtonPassCLI: 43",
+            "01234570 I--Q--- 1 perm 3f010000 1000 1000 user OTHER_PRIVATE_DESCRIPTION: 32",
+        ]
+        self.assertEqual(b.keyring_metadata(rows,path),{"scoped":1,"legacy":1,"other":1})
+
+    def test_service_probe_fixed_inputs(self):
+        from unittest.mock import Mock
+        conn=Mock()
+        with patch.object(b.subprocess,"run") as run:
+            run.return_value=Mock(returncode=0,stdout=b"PASS native probe fingerprint: "+b"a"*64+b"\n",stderr=b"")
+            b.service_diagnostic(conn,"storage-probe-read")
+            self.assertEqual(run.call_args.args[0],[b.APP,"--native-service-collection-probe"])
+            self.assertEqual(run.call_args.kwargs["input"],b"custom-read\n")
+            self.assertIn(b"a"*64,conn.sendall.call_args.args[0])
+            run.return_value=Mock(returncode=1,stdout=b"UNEXPECTED_PRIVATE_DATA",stderr=b"FAIL native probe read (error 11): PRIVATE_DETAIL")
+            b.service_diagnostic(conn,"storage-probe-read")
+            self.assertEqual(conn.sendall.call_args.args[0],b"FAIL service native probe (error 11)\r\n")
+
     def test_operations_allowlisted(self):
         self.assertEqual(b.operation({"kind":"vaults"}), ["vault","list","--output","json"])
         for req in ({"kind":"export"}, {"kind":"items","share":"--help"},
