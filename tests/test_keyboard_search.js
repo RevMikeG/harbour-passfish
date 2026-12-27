@@ -34,3 +34,33 @@ assert.strictEqual(results(entries,"","spotify",recents,[{id:"same",share_id:"b"
 assert.strictEqual(siteCandidates(entries,"https://spotify.com",[])[0].title,"Spotify");
 assert.strictEqual(siteCandidates(entries,"https://spotify.com",[{id:"other",share_id:"c"}]).length,3);
 console.log("Keyboard search fixtures passed.");
+
+/* Exercise the actual layout's commit function with disposable fixture values. */
+const layout=fs.readFileSync(path.join(__dirname,"../keyboard/passfish.qml"),"utf8");
+const commitSource=layout.slice(layout.indexOf("    function commitPending()"),layout.indexOf("    function backToKeyboard()"));
+assert.ok(commitSource.includes("function commitPending()"));
+assert.ok(!layout.includes("returnAfterInsert"));
+assert.ok(layout.includes('onTapped:root.backToKeyboard()'));
+function commitFixture(field, masked, expires) {
+    const values=[];
+    const state={layoutReady:true,mode:"confirm",pendingValue:"fixture-"+field,
+        pendingField:field,pendingDeadline:Date.now()+expires,passwordField:masked,
+        chosen:{id:"fixture",share_id:"test"},recent:[],statusText:"",
+        clearPending(){state.pendingValue="";state.pendingField="";state.pendingDeadline=0},
+        MInputMethodQuick:{sendCommit(value){values.push(value)}},
+        backToKeyboard(){throw new Error("Insertion must not switch keyboard")}
+    };
+    vm.createContext(state);
+    vm.runInContext(commitSource+"\ncommitPending();",state);
+    assert.strictEqual(state.mode,"fields");
+    assert.strictEqual(state.pendingValue,"");
+    assert.strictEqual(state.pendingField,"");
+    assert.strictEqual(state.chosen.id,"fixture");
+    return values;
+}
+for (const field of ["username","email","password","totp"]) {
+    assert.deepStrictEqual(commitFixture(field,true,10000),["fixture-"+field]);
+}
+assert.deepStrictEqual(commitFixture("password",false,10000),[]);
+assert.deepStrictEqual(commitFixture("username",true,-1000),[]);
+console.log("Keyboard insertion and manual-return fixtures passed.");

@@ -230,8 +230,8 @@ confirmation, switch keyboard, lock, disable access and restart the backend.
 - Up to 20 recently selected login references are kept only in the unlocked backend
   gate's memory; disabling keyboard access, lock, expiry or restart clears them.
   They reflect successful field retrieval, not a verified insertion.
-- After insertion, the picker returns to the previous keyboard by default. Toggle
-  Return to ABC off on the field picker to stay. The setting is in-memory.
+- In 0.7.0 the picker returned to the previous keyboard by default. Since 0.9.0-3,
+  it stays selected after insertion; tap ABC when you want to return.
 - The final explicit insertion still checks opt-in, expiry and sensitive input
   status; if a foreground app ID was available, it must be unchanged at confirmation.
   A visible idle picker checks the lock every 15 seconds and clears its contents if
@@ -243,7 +243,7 @@ confirmation, switch keyboard, lock, disable access and restart the backend.
 Run `python3 tests/test_backend.py`, `node tests/test_keyboard_search.js` and the
 caller identity fixture above. Device-test all-vault search (duplicate item titles
 in two vaults), app suggestions, browser manual search, recently selected items,
-the return toggle, expiry and blocked insertion after disable/lock.
+manual return to ABC, expiry and blocked insertion after disable/lock.
 
 
 ## 0.7.1 website hints (Sailfish Browser)
@@ -514,3 +514,11 @@ After the SDK build, validate the RPM with sfdk check and review any findings.
 On the Jolla, verify existing login, a native restore after reboot, session lock,
 alias filtering and keyboard confirmation. Test fresh CLI installation only on
 a disposable test setup; do not delete a working account or session to test it.
+
+## 0.9.0-3 keyboard insertion
+
+Keep the Passfish layout selected after inserting any field. The selected login
+remains available while the picker is active; tap ABC to return to the previous
+keyboard manually. This supports multi-page sign-ins. If the keyboard is hidden
+or deactivated, the picker still clears its state and pending values for security;
+select the login again if necessary. Each field still requires its own confirmation.

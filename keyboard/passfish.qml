@@ -28,7 +28,6 @@ KeyboardLayout {
     property string foregroundId: ""
     property string suggestionHint: Search.appHint(foregroundId)
     property bool allVaults: false
-    property bool returnAfterInsert: true
     property int contextGeneration: 0
     property int vaultLoadIndex: 0
     property bool stopLoading: false
@@ -303,7 +302,6 @@ KeyboardLayout {
         clearPending(); mode="fields"; statusText="Inserted."
         MInputMethodQuick.sendCommit(value)
         value=""
-        if(returnAfterInsert) backToKeyboard()
     }
     function backToKeyboard() {
         resetPicker()
@@ -502,8 +500,7 @@ KeyboardLayout {
                 }
                 Row {
                     width:parent.width; height:root.unit*0.8; spacing:Theme.paddingSmall
-                    PassfishKey { caption:"Back to logins"; width:(parent.width-Theme.paddingSmall)/2; height:parent.height; available:!root.requestBusy; onTapped:{root.clearPending();root.mode="entries"} }
-                    PassfishKey { caption:root.returnAfterInsert ? "Return to ABC: on" : "Return to ABC: off"; width:(parent.width-Theme.paddingSmall)/2; height:parent.height; available:!root.requestBusy && root.mode==="fields"; onTapped:root.returnAfterInsert=!root.returnAfterInsert }
+                    PassfishKey { caption:"Back to logins"; width:parent.width; height:parent.height; available:!root.requestBusy; onTapped:{root.clearPending();root.mode="entries"} }
                 }
             }
             Column {
