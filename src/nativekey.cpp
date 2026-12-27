@@ -61,12 +61,24 @@ bool markerRead(const QByteArray &path,QByteArray &nonce) {
     if(ok) nonce=QByteArray(buf,sizeof(buf));
     return ok;
 }
-bool markerWrite(const QByteArray &path,const QByteArray &nonce) {
+bool syncDirectory(const QByteArray &dir) {
+    int fd=open(dir.constData(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if(fd<0) return false;
+    const bool ok=fsync(fd)==0;
+    close(fd);
+    return ok;
+}
+bool markerDelete(const QByteArray &path,const QByteArray &dir) {
+    if(unlink(path.constData())!=0) return errno==ENOENT;
+    return syncDirectory(dir);
+}
+bool markerWrite(const QByteArray &path,const QByteArray &nonce,const QByteArray &dir) {
     int fd=open(path.constData(),O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
     if(fd<0) return false;
     bool ok=write(fd,nonce.constData(),size_t(nonce.size()))==nonce.size() && fsync(fd)==0;
     if(close(fd)!=0) ok=false;
-    if(!ok) unlink(path.constData());
+    if(ok) ok=syncDirectory(dir);
+    if(!ok) markerDelete(path,dir);
     return ok;
 }
 bool directMember(long id) {
@@ -124,12 +136,24 @@ int nativeKeyMain(int argc,char *argv[]) {
     const QString dir=QDir::homePath()+QStringLiteral("/.local/share/harbour-passfish/service-session");
     const QByteArray dirBytes=QFile::encodeName(dir);
     if(!ownerFile(dirBytes,true)) return failure("unsafe session directory");
-    const QByteArray marker=QFile::encodeName(dir+QStringLiteral("/")+markerName);
+    // Keep our marker outside the directory managed by Proton CLI.
+    const QString appDir=QDir::homePath()+QStringLiteral("/.local/share/harbour-passfish");
+    const QByteArray appBytes=QFile::encodeName(appDir);
+    if(!ownerFile(appBytes,true)) return failure("unsafe app directory");
+    const QString stateDir=appDir+QStringLiteral("/native-state");
+    const QByteArray stateBytes=QFile::encodeName(stateDir);
+    if(mkdir(stateBytes.constData(),0700)==0) {
+        if(!syncDirectory(appBytes)) return failure("sync native state directory");
+    } else if(errno!=EEXIST) return failure("create native state directory");
+    if(!ownerFile(stateBytes,true)) return failure("unsafe native state directory");
+    const QByteArray marker=QFile::encodeName(stateDir+QStringLiteral("/")+markerName);
+    const QByteArray oldMarker=QFile::encodeName(dir+QStringLiteral("/")+markerName);
     const QString plugin=SecretManager::DefaultEncryptedStoragePluginName;
     const Secret::Identifier identifier(QStringLiteral("localkey"),collection,plugin);
     SecretManager manager;
     if(forget) {
-        if(unlink(marker.constData())!=0 && errno!=ENOENT) return failure("disable restore");
+        if(!markerDelete(marker,stateBytes) || !markerDelete(oldMarker,dirBytes))
+            return failure("disable restore");
         DeleteCollectionRequest request;
         request.setManager(&manager);
         request.setCollectionName(collection);
@@ -200,7 +224,7 @@ int nativeKeyMain(int argc,char *argv[]) {
         request.setUserInteractionMode(SecretManager::SystemInteraction);
         request.startRequest(); request.waitForFinished();
         if(request.result().code()!=Result::Succeeded) return failure("backup",request.result());
-        if(!markerWrite(marker,nonce)) return failure("enable restore marker (backup disabled)");
+        if(!markerWrite(marker,nonce,stateBytes)) return failure("enable restore marker (backup disabled)");
         std::puts("PASS native Proton key backed up");
         return 0;
     }

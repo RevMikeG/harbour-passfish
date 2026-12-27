@@ -432,3 +432,17 @@ Proton CLI 2.8.2: `keyring:cli-local-key:<sha256(canonical .session)>@ProtonPass
 Backup still requires exactly one matching directly linked key; restore
 refuses to overwrite any supported scoped label. Existing record indices
 are retained.
+
+0.8.0-5 moves the random non-secret restore marker to a dedicated Passfish
+`native-state` directory alongside the CLI directory, with file and directory
+fsync. It blocks normal login while a restore marker exists, and blocks
+unlock/create-lock until the native key is restored after backend restart.
+Logout invalidates both marker locations. Explicit forget disables both
+markers and removes the encrypted collection. The previous missing marker is
+not reconstructed. Forget the orphan backup and sign in again before making
+a new backup. Before and after reboot use:
+
+    harbour-passfish --service-native-key-status
+
+Expected after backup: marker present, kernel ready yes. After reboot:
+marker present, kernel ready no; restore explicitly first.

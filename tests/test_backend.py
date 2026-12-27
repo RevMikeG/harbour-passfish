@@ -89,14 +89,22 @@ class BackendTests(unittest.TestCase):
             b.native_key_operation(conn,"native-key-restore")
             self.assertEqual(conn.sendall.call_args.args[0],b"FAIL native Proton key operation\r\n")
 
-    def test_login_logout_invalidate_native_marker(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(b,"SESSION",pathlib.Path(tmp)), \
-             patch.object(b,"GATE",b.AccessGate()):
-            marker=b.SESSION/b.NATIVE_MARKER
-            for kind in ("login","logout"):
-                marker.write_bytes(b"dummy marker")
-                self.assertIsNone(b.auth_begin(kind))
-                self.assertFalse(marker.exists())
+    def test_native_marker_blocks_accidental_login_unlock(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(b,"SESSION",pathlib.Path(tmp)/"service-session"), \
+             patch.object(b,"NATIVE_KEY_READY",False), patch.object(b,"GATE",b.AccessGate()), patch.object(b,"cli_call") as cli:
+            marker=b.native_marker()
+            marker.parent.mkdir()
+            marker.write_bytes(b"dummy marker")
+            self.assertIn("forget",b.auth_begin("login"))
+            self.assertIn("Restore",b.auth_begin("unlock"))
+            self.assertTrue(marker.exists())
+            cli.assert_not_called()
+            self.assertIsNone(b.auth_begin("logout"))
+            self.assertFalse(marker.exists())
+
+    def test_marker_outside_cli_directory(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(b,"SESSION",pathlib.Path(tmp)/"service-session"):
+            self.assertEqual(b.native_marker(),pathlib.Path(tmp)/"native-state"/b.NATIVE_MARKER)
 
     def test_operations_allowlisted(self):
         self.assertEqual(b.operation({"kind":"vaults"}), ["vault","list","--output","json"])

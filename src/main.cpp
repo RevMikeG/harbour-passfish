@@ -719,6 +719,7 @@ static int keyboardBridgeMain(int argc,char *argv[]) {
 int main(int argc,char *argv[]) {
     if(argc==2){
         if(std::strcmp(argv[1],"--native-proton-key-helper")==0) return nativeKeyMain(argc,argv);
+        if(std::strcmp(argv[1],"--service-native-key-status")==0) return terminalCommand("native-key-status");
         if(std::strcmp(argv[1],"--service-native-key-backup")==0) return terminalCommand("native-key-backup");
         if(std::strcmp(argv[1],"--service-native-key-restore")==0) return terminalCommand("native-key-restore");
         if(std::strcmp(argv[1],"--service-native-key-forget")==0) return terminalCommand("native-key-forget");

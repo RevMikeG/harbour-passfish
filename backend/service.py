@@ -31,6 +31,7 @@ SOCKET = RUNTIME / "backend.sock"
 CLI = Path.home() / "protonpass-test/bin/pass-cli"
 SESSION = Path.home() / ".local/share/harbour-passfish/service-session"
 NATIVE_MARKER = "passfish-native-restore-v1"
+NATIVE_KEY_READY = False
 MAX_REQUEST = 32768
 MAX_RESPONSE = 8 * 1024 * 1024
 
@@ -336,17 +337,44 @@ def active_login(root, req):
     except (AttributeError, KeyError, TypeError):
         return False
 
+def native_marker():
+    return SESSION.parent / "native-state" / NATIVE_MARKER
+
+def native_marker_present():
+    # A dangling symlink is also an unsafe marker and blocks destructive
+    # authentication until the user explicitly forgets the backup.
+    paths = (native_marker(), SESSION / NATIVE_MARKER)
+    return any(path.exists() or path.is_symlink() for path in paths)
+
+def remove_native_markers():
+    for path in (native_marker(), SESSION / NATIVE_MARKER):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            continue
+        fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
 def auth_begin(kind):
-    global KEYBOARD_ENABLED
+    global KEYBOARD_ENABLED, NATIVE_KEY_READY
     if kind in ("login","logout"):
         KEYBOARD_ENABLED = False
-        # The old native backup must never restore a replacement session.
-        try:
-            (SESSION / NATIVE_MARKER).unlink(missing_ok=True)
-        except OSError:
-            GATE.close()
-            return "Could not disable the old native restore marker; session unchanged."
     GATE.close()
+    # Never run a login/unlock/create-lock command that could cause CLI to
+    # destroy an encrypted session whose native key still needs restoring.
+    if kind == "login" and native_marker_present():
+        return "Native restore backup is enabled. Restore the session or forget the backup before signing in."
+    if kind in ("unlock","create-lock") and native_marker_present() and not NATIVE_KEY_READY:
+        return "Restore the native Proton key before unlocking the session."
+    if kind == "logout":
+        NATIVE_KEY_READY = False
+        try:
+            remove_native_markers()
+        except OSError:
+            return "Could not disable the old native restore marker; session unchanged."
     if kind != "unlock":
         return None
     # Proton unlock on an already-unlocked session is a successful no-op.
@@ -982,7 +1010,10 @@ PROBE_ACTIONS = frozenset(("storage-probe-write", "storage-probe-read", "storage
 def service_diagnostic(conn, kind):
     # Only fixed-size status information leaves the service. No real key
     # material is accessed, transited or cached.
-    if kind == "keyring-check":
+    if kind == "native-key-status":
+        message = "Native restore marker: " + ("present" if native_marker_present() else "absent")
+        message += "; kernel ready: " + ("yes" if NATIVE_KEY_READY else "no")
+    elif kind == "keyring-check":
         try:
             with open("/proc/keys", encoding="utf-8", errors="replace") as stream:
                 data = keyring_metadata(stream, str((SESSION / ".session").resolve()))
@@ -1016,7 +1047,7 @@ def service_diagnostic(conn, kind):
 NATIVE_ACTIONS = frozenset(("native-key-backup", "native-key-restore", "native-key-forget"))
 
 def native_key_operation(conn, kind):
-    global KEYBOARD_ENABLED
+    global KEYBOARD_ENABLED, NATIVE_KEY_READY
     action = kind.rsplit("-", 1)[1]
     if kind not in NATIVE_ACTIONS:
         return
@@ -1036,6 +1067,7 @@ def native_key_operation(conn, kind):
                     "restore": b"PASS native Proton key restored",
                     "forget": b"PASS native Proton key backup removed"}[action]
         if output.returncode == 0 and output.stdout.strip() == expected:
+            NATIVE_KEY_READY = action in ("backup", "restore")
             message = expected
         else:
             # Only fixed helper failure statuses, never daemon text or other
@@ -1089,7 +1121,7 @@ def main():
                             keyboard_operation(conn,req)
                         elif set(req) == {"kind"} and req["kind"] in NATIVE_ACTIONS:
                             native_key_operation(conn, req["kind"])
-                        elif set(req) == {"kind"} and (req["kind"] == "keyring-check" or req["kind"] in PROBE_ACTIONS):
+                        elif set(req) == {"kind"} and (req["kind"] in ("keyring-check","native-key-status") or req["kind"] in PROBE_ACTIONS):
                             service_diagnostic(conn, req["kind"])
                         elif req.get("kind") in GUI_ACTIONS and set(req) == {"kind"}:
                             gui_terminal(conn, req["kind"])
