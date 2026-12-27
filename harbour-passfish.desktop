@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 X-Nemo-Application-Type=no-invoker
-Name=Passfish (Development)
+Name=Passfish
 Exec=/usr/bin/harbour-passfish
 Icon=harbour-passfish
 [X-Sailjail]
