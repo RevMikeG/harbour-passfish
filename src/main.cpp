@@ -33,7 +33,10 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include "keyboardcaller.h"
+#ifdef PASSFISH_DEVELOPMENT_PROBES
 #include "secureprobe.h"
+#endif
+#include "version.h"
 #include "nativekey.h"
 #include <sys/stat.h>
 #include <sys/resource.h>
@@ -65,6 +68,8 @@ class PassBackend : public QObject {
     Q_PROPERTY(bool hasSession READ hasSession NOTIFY changed)
     Q_PROPERTY(bool statusKnown READ statusKnown NOTIFY changed)
     Q_PROPERTY(bool keyboardEnabled READ keyboardEnabled NOTIFY changed)
+    Q_PROPERTY(bool cliAvailable READ cliAvailable NOTIFY changed)
+    Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
 public:
     explicit PassBackend(QObject *parent=nullptr) : QObject(parent) {
         idle.setSingleShot(true);
@@ -121,6 +126,9 @@ public:
     bool hasSession() const { return existingSession; }
     bool statusKnown() const { return knowStatus; }
     bool keyboardEnabled() const { return enabledKeyboard; }
+    bool cliAvailable() const { return availableCli; }
+    QString appVersion() const { return QString::fromLatin1(PASSFISH_VERSION); }
+    Q_INVOKABLE void installCli() { if(knowStatus && !availableCli) startAuth("gui-cli-install"); }
     Q_INVOKABLE void rememberSession() { if(unlockedSession && !savedNative) startAuth("gui-native-backup"); }
     Q_INVOKABLE void forgetSession() { startAuth("gui-native-forget"); }
     Q_INVOKABLE void checkSession() { if(!busy()) { statusPending=true; resume(); } }
@@ -333,17 +341,18 @@ private:
     QString prompt,authMsg,authKind;
     bool refreshPending=true,statusPending=true;
     bool waitingNative=false,savedNative=false,readyNative=false,unlockedSession=false;
-    bool existingSession=false,knowStatus=false,enabledKeyboard=false;
+    bool existingSession=false,knowStatus=false,enabledKeyboard=false,availableCli=false;
 
     void applyStatus(const QJsonObject &status) {
         if(!status.value("saved").isBool() || !status.value("ready").isBool() ||
            !status.value("unlocked").isBool() || !status.value("has_session").isBool() ||
-           !status.value("keyboard_enabled").isBool()) return;
+           !status.value("keyboard_enabled").isBool() || !status.value("cli_available").isBool()) return;
         savedNative=status.value("saved").toBool();
         readyNative=status.value("ready").toBool();
         unlockedSession=status.value("unlocked").toBool();
         existingSession=status.value("has_session").toBool();
         enabledKeyboard=status.value("keyboard_enabled").toBool();
+        availableCli=status.value("cli_available").toBool();
         knowStatus=true;
     }
 
@@ -407,7 +416,10 @@ private:
                 }
                 const QJsonObject obj=doc.object();
                 const QString event=obj.value("event").toString();
-                if(event=="native" && (kind=="gui-unlock" || kind=="gui-logout" ||
+                if(event=="install" && kind=="gui-cli-install"){
+                    waitingNative=true;
+                    authMsg="Downloading and verifying Proton Pass CLI…";
+                } else if(event=="native" && (kind=="gui-unlock" || kind=="gui-logout" ||
                    kind=="gui-native-backup" || kind=="gui-native-forget")) {
                     const QString operation=obj.value("value").toString();
                     if(operation!="restore" && operation!="backup" && operation!="forget"){
@@ -437,7 +449,8 @@ private:
                     closeAuth();
                     statusPending=true;
                     if(!ok){ msg=obj.value("error").toString("Authentication operation failed. Try again or use terminal recovery."); emit changed(); resume(); return; }
-                    if(kind=="gui-logout"){ msg="Signed out."; }
+                    if(kind=="gui-cli-install"){ msg="Proton Pass CLI installed and verified."; }
+                    else if(kind=="gui-logout"){ msg="Signed out."; }
                     else if(kind=="gui-create-lock"){ msg="Session lock created. Unlock to continue."; }
                     else if(kind=="gui-native-backup"){ msg="Session will be remembered across reboots."; refreshPending=true; }
                     else if(kind=="gui-native-forget"){ msg="Saved session backup removed."; refreshPending=true; }
@@ -785,6 +798,7 @@ int main(int argc,char *argv[]) {
         if(std::strcmp(argv[1],"--service-native-key-backup")==0) return terminalCommand("native-key-backup");
         if(std::strcmp(argv[1],"--service-native-key-restore")==0) return terminalCommand("native-key-restore");
         if(std::strcmp(argv[1],"--service-native-key-forget")==0) return terminalCommand("native-key-forget");
+#ifdef PASSFISH_DEVELOPMENT_PROBES
         if(std::strcmp(argv[1],"--native-service-collection-probe")==0) return secureStableProbeMain(argc,argv,true);
         if(std::strcmp(argv[1],"--service-keyring-check")==0) return terminalCommand("keyring-check");
         if(std::strcmp(argv[1],"--service-storage-probe-write")==0) return terminalCommand("storage-probe-write");
@@ -797,6 +811,7 @@ int main(int argc,char *argv[]) {
         if(std::strcmp(argv[1],"--native-collection-probe-write")==0) return secureProbeMain(argc,argv,"write",true);
         if(std::strcmp(argv[1],"--native-collection-probe-read")==0) return secureProbeMain(argc,argv,"read",true);
         if(std::strcmp(argv[1],"--native-collection-probe-delete")==0) return secureProbeMain(argc,argv,"delete",true);
+#endif
         if(std::strcmp(argv[1],"--keyboard-bridge")==0) return keyboardBridgeMain(argc,argv);
         if(std::strcmp(argv[1],"--service-login")==0) return terminalCommand("login");
         if(std::strcmp(argv[1],"--service-unlock")==0) return terminalCommand("unlock");
@@ -805,6 +820,7 @@ int main(int argc,char *argv[]) {
     }
     QScopedPointer<QGuiApplication> app(SailfishApp::application(argc,argv));
     QCoreApplication::setApplicationName("harbour-passfish");
+    QCoreApplication::setApplicationVersion(QString::fromLatin1(PASSFISH_VERSION));
     QScopedPointer<QQuickView> view(SailfishApp::createView());
     PassBackend backend;
     QObject::connect(app.data(),&QGuiApplication::applicationStateChanged,&backend,

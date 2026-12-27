@@ -1,4 +1,4 @@
-# Passfish 0.8.1 — private development preview
+# Passfish 0.9.0 — private development preview
 
 Unofficial native Sailfish OS client for Proton Pass using separately installed official Pass CLI.
 Not affiliated with Proton. GPL-3.0-or-later.
@@ -11,10 +11,13 @@ own anonymous kernel session keyring. This avoids the unsupported persistent ker
 does not depend on the launcher and terminal sharing a keyring. The service's session data is
 separate from the earlier CLI test session and remains encrypted by the official CLI.
 
-The development CLI path is still ~/protonpass-test/bin/pass-cli. The new session is at
+The app accepts the verified existing CLI at ~/protonpass-test/bin/pass-cli or installs
+a pinned official aarch64 CLI into ~/.local/share/harbour-passfish/cli/pass-cli.
+The service session is at
 ~/.local/share/harbour-passfish/service-session. It is intentionally NOT copied or migrated from
 the old session. Sign in to the backend once after starting it. A backend restart or device reboot
-may require reauthentication; no filesystem-key fallback is used.
+may require reauthentication unless the optional encrypted native backup is configured;
+no plaintext filesystem-key fallback is used.
 
 ## Build and setup
 
@@ -23,13 +26,18 @@ Build from source using the Sailfish SDK aarch64 target:
 
 Install the resulting RPM on the Jolla. As the normal (non-root) user:
     systemctl --user daemon-reload
-    systemctl --user start passfish-backend.service
+    systemctl --user enable --now passfish-backend.service
     systemctl --user status passfish-backend.service --no-pager
+
+Launch Passfish and tap Install Proton Pass CLI if offered. The installation is explicit,
+and an exact verified 2.8.2 legacy executable is accepted without downloading it again.
+Choose Sign in, or use the terminal recovery command:
+
     harbour-passfish --service-login
 
 Complete the official browser sign-in (do not share the URL). If required, type the extra
 password only into the official interactive prompt. The CLI runs in the service's own PTY.
-The graphical app also has Sign in, Unlock session, Set session lock and Sign out in the pulley menu. Browser sign-in preserves the active authentication connection while Passfish is in the background. The terminal commands remain available for recovery. Then configure a session lock if none exists:
+The graphical app has Sign in and Sign out in the pulley menu, Unlock session in the page header, and Set session lock in Settings. Browser sign-in preserves the active authentication connection while Passfish is in the background. The terminal commands remain available for recovery. Then configure a session lock if none exists:
     harbour-passfish --service-create-lock
 
 Setting a code is a one-time operation for the current session. Use Lock session to
@@ -47,7 +55,7 @@ Unlock and logout through the same service:
 
 Launch Passfish normally from the app launcher and Refresh. Quit and relaunch; it should
 still work without the terminal open. A terminal session may be closed after sign-in.
-For testing, keep the service started; it does not auto-start on installation.
+For testing, keep the service enabled and started; the RPM does not enable the user service on installation.
 
 ## Login management (0.3.0)
 
@@ -465,7 +473,7 @@ from Settings > Remove previous backup. Terminal sign-out also restores and forg
 logout. Explicitly forget a leftover backup if a previous removal failed.
 
 The Settings page also contains session-lock configuration and the
-per-backend keyboard access control. Vaults has five or fewer pulley items.
+per-backend keyboard access control. In this historical 0.8.1 build, Vaults had up to five pulley items; 0.9.0 reduces this to four.
 
 Device test: install and restart the backend, launch Passfish, select Restore
 saved session, enter the native storage passphrase and then the Proton session
@@ -473,3 +481,36 @@ lock code. Verify vault access. Test cancelling each security prompt, locking
 and unlocking again (no native prompt while already restored), Settings
 forget and re-enable, reboot and restore, keyboard opt-in, and sign-out
 removes the backup. No changes to the native helper format or collection name.
+
+
+## 0.9.0-1 private release candidate
+
+- At most four items in each pull-down/push-up menu, checked by a regression test.
+  Unlock/restore remains in the Vaults header; the alias-only filter is below item search.
+- About is available from Settings, with version, licence and official CLI documentation.
+- If the backend finds no verified CLI, the app offers an explicit install.
+  The managed executable is pinned to official Proton CLI 2.8.2 for aarch64,
+  including its SHA-256 digest as published by Proton. HTTPS certificate validation
+  is enabled, redirects are refused, and a private temporary file is verified
+  before an atomic replacement. The download is not an install script.
+  The existing test location is accepted only if the identical executable verifies.
+  Do not replace it with an arbitrary newer release: updating the pin requires
+  compatibility and security review. There is no unattended update.
+- The real encrypted native session backup and restoration implementation is unchanged.
+  The default build excludes the experimental native storage probes and disables
+  their backend diagnostic entry points. Historical probe instructions above are
+  for development builds only; build with qmake CONFIG+=passfish_development_probes
+  to include them. Keep the real terminal recovery commands.
+- See SECURITY.md for outstanding security and packaging concerns. This is a
+  private candidate, not an audited or Harbour-approved public release.
+
+Run the Python regression tests with:
+    python3 -m unittest discover -s tests -p 'test_*.py'
+
+Run the keyboard search fixtures with:
+    node tests/test_keyboard_search.js
+
+After the SDK build, validate the RPM with sfdk check and review any findings.
+On the Jolla, verify existing login, a native restore after reboot, session lock,
+alias filtering and keyboard confirmation. Test fresh CLI installation only on
+a disposable test setup; do not delete a working account or session to test it.

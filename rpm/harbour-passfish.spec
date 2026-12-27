@@ -1,5 +1,5 @@
 Name: harbour-passfish
-Version: 0.8.1
+Version: 0.9.0
 Release: 1
 Summary: Unofficial Proton Pass vault browser for Sailfish OS
 License: GPL-3.0-or-later
@@ -17,7 +17,7 @@ Requires: sailfishsilica-qt5
 Requires: /usr/bin/python3
 %description
 Development preview of a native Proton Pass vault browser and login manager.
-Requires a separately installed pass-cli and a user backend service.
+Uses a verified official Proton CLI and a user backend service.
 %prep
 %setup -q
 %build

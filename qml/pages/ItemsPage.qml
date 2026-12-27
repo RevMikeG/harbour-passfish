@@ -126,6 +126,19 @@ Page {
                     onSearchTextChanged: if(searchField.text!==page.searchText) searchField.text=page.searchText
                 }
             }
+            TextSwitch {
+                id: aliasFilter
+                text: "Show aliases only"
+                checked: page.aliasesOnly
+                visible: !page.creating && !page.creatingNote && !page.creatingAlias
+                enabled: !passBackend.busy
+                onClicked: page.aliasesOnly=checked
+                Connections {
+                    target: page
+                    onAliasesOnlyChanged: if(aliasFilter.checked!==page.aliasesOnly)
+                        aliasFilter.checked=page.aliasesOnly
+                }
+            }
             Column {
                 width: parent.width
                 visible: page.creating && passBackend.vaultSelected
@@ -326,7 +339,6 @@ Page {
             MenuItem { text: "New email alias"; enabled: !passBackend.busy && passBackend.vaultSelected && !page.creating && !page.creatingNote && !page.creatingAlias; onClicked: { page.aliasDirty=false; passBackend.clearRecentAlias(); page.creatingAlias=true } }
             MenuItem { text: "New secure note"; enabled: !passBackend.busy && passBackend.vaultSelected && !page.creating && !page.creatingNote && !page.creatingAlias; onClicked: page.creatingNote=true }
             MenuItem { text: "New login"; enabled: !passBackend.busy && passBackend.vaultSelected && !page.creating && !page.creatingNote && !page.creatingAlias; onClicked: page.startLogin("") }
-            MenuItem { text: page.aliasesOnly ? "Show all items" : "Show aliases only"; enabled: !passBackend.busy && !page.creating && !page.creatingNote && !page.creatingAlias; onClicked: page.aliasesOnly=!page.aliasesOnly }
             MenuItem { text: "Refresh"; enabled: !passBackend.busy && !page.creating && !page.creatingNote && !page.creatingAlias; onClicked: { page.aliasDirty=false; passBackend.loadItems(page.share) } }
         }
         VerticalScrollDecorator {}

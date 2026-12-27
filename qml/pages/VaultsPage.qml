@@ -21,7 +21,7 @@ Page {
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: "Refresh"
-                visible: !passBackend.authBusy && passBackend.sessionUnlocked
+                visible: !passBackend.authBusy && passBackend.sessionUnlocked && passBackend.cliAvailable
                 enabled: !passBackend.busy
                 onClicked: passBackend.loadVaults()
             }
@@ -29,7 +29,7 @@ Page {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: passBackend.nativeSaved && !passBackend.nativeReady
                       ? "Restore saved session" : "Unlock session"
-                visible: passBackend.statusKnown && !passBackend.sessionUnlocked &&
+                visible: passBackend.statusKnown && passBackend.cliAvailable && !passBackend.sessionUnlocked &&
                          (passBackend.hasSession || passBackend.nativeSaved) && !passBackend.authBusy
                 enabled: !passBackend.busy
                 onClicked: passBackend.unlock()
@@ -37,10 +37,17 @@ Page {
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: "Sign in"
-                visible: passBackend.statusKnown && !passBackend.hasSession &&
+                visible: passBackend.statusKnown && passBackend.cliAvailable && !passBackend.hasSession &&
                          !passBackend.nativeSaved && !passBackend.authBusy
                 enabled: !passBackend.busy
                 onClicked: passBackend.signIn()
+            }
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "Install Proton Pass CLI"
+                visible: passBackend.statusKnown && !passBackend.cliAvailable && !passBackend.authBusy
+                enabled: !passBackend.busy
+                onClicked: passBackend.installCli()
             }
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -100,9 +107,8 @@ Page {
         }
         PullDownMenu {
             MenuItem { text: "Settings"; enabled: !passBackend.busy; onClicked: pageStack.push(Qt.resolvedUrl("SettingsPage.qml")) }
-            MenuItem { text: "Sign out"; enabled: !passBackend.busy && (passBackend.hasSession || passBackend.nativeSaved); onClicked: signOutConfirmation.execute("Signing out", function() { passBackend.signOut() }) }
-            MenuItem { text: "Unlock session"; enabled: !passBackend.busy && (passBackend.hasSession || passBackend.nativeSaved); onClicked: passBackend.unlock() }
-            MenuItem { text: "Sign in"; enabled: !passBackend.busy && !passBackend.nativeSaved; onClicked: passBackend.signIn() }
+            MenuItem { text: "Sign out"; enabled: !passBackend.busy && passBackend.cliAvailable && (passBackend.hasSession || passBackend.nativeSaved); onClicked: signOutConfirmation.execute("Signing out", function() { passBackend.signOut() }) }
+            MenuItem { text: "Sign in"; enabled: !passBackend.busy && passBackend.cliAvailable && !passBackend.nativeSaved; onClicked: passBackend.signIn() }
             MenuItem { text: "Lock session"; enabled: !passBackend.busy && passBackend.sessionUnlocked; onClicked: passBackend.lockSession() }
         }
         VerticalScrollDecorator {}

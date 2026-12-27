@@ -3,10 +3,19 @@ TARGET = harbour-passfish
 QT += core gui qml quick network dbus
 CONFIG += sailfishapp c++11 link_pkgconfig
 PKGCONFIG += sailfishapp sailfishsecrets
-SOURCES += src/main.cpp src/secureprobe.cpp src/nativekey.cpp
-HEADERS += src/keyboardcaller.h src/secureprobe.h src/nativekey.h
+SOURCES += src/main.cpp src/nativekey.cpp
+HEADERS += src/keyboardcaller.h src/nativekey.h src/version.h
+DISTFILES += src/secureprobe.cpp src/secureprobe.h backend/dev-probes.enabled
+contains(CONFIG, passfish_development_probes) {
+    DEFINES += PASSFISH_DEVELOPMENT_PROBES
+    SOURCES += src/secureprobe.cpp
+    HEADERS += src/secureprobe.h
+    devprobe.path = /usr/share/harbour-passfish/backend
+    devprobe.files = backend/dev-probes.enabled
+    INSTALLS += devprobe
+}
 DISTFILES += tests/test_keyboardcaller.cpp tests/test_keyboard_search.js
-DISTFILES += qml/harbour-passfish.qml qml/pages/VaultsPage.qml qml/pages/SettingsPage.qml qml/pages/ItemsPage.qml qml/pages/DetailPage.qml harbour-passfish.desktop rpm/harbour-passfish.spec README.md COPYING backend/service.py backend/passfish-backend.service tests/test_backend.py
+DISTFILES += qml/harbour-passfish.qml qml/pages/VaultsPage.qml qml/pages/SettingsPage.qml qml/pages/AboutPage.qml qml/pages/ItemsPage.qml qml/pages/DetailPage.qml harbour-passfish.desktop rpm/harbour-passfish.spec README.md COPYING backend/service.py backend/cli_install.py backend/passfish-backend.service tests/test_backend.py tests/test_ui_contract.py tests/test_cli_install.py SECURITY.md
 appqml.path = /usr/share/harbour-passfish
 appqml.files = qml
 desktopfile.path = /usr/share/applications
@@ -14,7 +23,7 @@ desktopfile.files = harbour-passfish.desktop
 INSTALLS += appqml desktopfile
 
 backendfiles.path = /usr/share/harbour-passfish/backend
-backendfiles.files = backend/service.py
+backendfiles.files = backend/service.py backend/cli_install.py
 backendunit.path = /usr/lib/systemd/user
 backendunit.files = backend/passfish-backend.service
 INSTALLS += backendfiles backendunit

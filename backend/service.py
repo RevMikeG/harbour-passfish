@@ -4,6 +4,7 @@ import base64
 import binascii
 import hashlib
 import hmac
+import http.client
 import ctypes
 import errno
 import json
@@ -23,13 +24,17 @@ import termios
 import time
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
+import cli_install
 
 UID = os.getuid()
 APP = "/usr/bin/harbour-passfish"
 RUNTIME = Path("/run/user") / str(UID) / "passfish"
 SOCKET = RUNTIME / "backend.sock"
-CLI = Path.home() / "protonpass-test/bin/pass-cli"
+LEGACY_CLI = Path.home() / "protonpass-test/bin/pass-cli"
 SESSION = Path.home() / ".local/share/harbour-passfish/service-session"
+MANAGED_CLI = SESSION.parent / "cli/pass-cli"
+CLI = LEGACY_CLI
+DEV_PROBE_FLAG = Path("/usr/share/harbour-passfish/backend/dev-probes.enabled")
 NATIVE_MARKER = "passfish-native-restore-v1"
 NATIVE_KEY_READY = False
 MAX_REQUEST = 32768
@@ -323,7 +328,18 @@ def safe_error(output):
         return "No authenticated session. Sign in to Proton Pass."
     return "Proton Pass operation failed. Check the session and connection; use terminal recovery if needed."
 
+def verified_cli():
+    return cli_install.verify(CLI)
+
+def select_cli():
+    global CLI
+    CLI = MANAGED_CLI if cli_install.verify(MANAGED_CLI) else LEGACY_CLI
+    if not cli_install.verify(CLI):
+        CLI = MANAGED_CLI
+
 def cli_call(args, payload=None):
+    if not verified_cli():
+        raise OSError("Verified Proton CLI unavailable")
     source = {"stdin": subprocess.DEVNULL} if payload is None else {"input": payload}
     return subprocess.run([str(CLI)] + args, env=environment(), **source,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=25, check=False)
@@ -360,6 +376,9 @@ def remove_native_markers():
 
 def auth_begin(kind):
     global KEYBOARD_ENABLED, NATIVE_KEY_READY
+    if not verified_cli():
+        GATE.close()
+        return "Install the verified Proton Pass CLI in Settings first."
     if kind in ("login","logout"):
         KEYBOARD_ENABLED = False
     GATE.close()
@@ -493,7 +512,7 @@ INTERACTIVE = {
 
 def terminal(conn, kind):
     secure_directory(SESSION)
-    if kind == "logout" and native_marker_present():
+    if kind == "logout" and native_marker_present() and verified_cli():
         # Same removal policy for terminal sign-out. Native prompts are still
         # owned by Sailfish; do not route their passphrases through the PTY.
         for action in (("restore","forget") if not NATIVE_KEY_READY else ("forget",)):
@@ -513,6 +532,7 @@ def terminal(conn, kind):
     pid, master = pty.fork()
     if pid == 0:
         try:
+            if not verified_cli(): os._exit(126)
             os.execve(str(CLI), [str(CLI)] + args, environment())
         except OSError:
             os._exit(127)
@@ -629,6 +649,9 @@ def auth_input(req, awaiting):
 def gui_terminal(conn, kind):
     secure_directory(SESSION)
     action = kind[4:]
+    if not verified_cli():
+        native_ui_done(conn,False,"Install the verified Proton Pass CLI in Settings first.")
+        return
     if not prepare_native_auth(conn,action):
         return
     error = auth_begin(action)
@@ -639,6 +662,7 @@ def gui_terminal(conn, kind):
     pid, master = pty.fork()
     if pid == 0:
         try:
+            if not verified_cli(): os._exit(126)
             os.execve(str(CLI), [str(CLI)] + args, environment())
         except OSError:
             os._exit(127)
@@ -739,6 +763,7 @@ def keyboard_unlock(value):
     pid, master = pty.fork()
     if pid == 0:
         try:
+            if not verified_cli(): os._exit(126)
             os.execve(str(CLI), [str(CLI),"session","unlock"], environment())
         except OSError:
             os._exit(127)
@@ -1063,12 +1088,15 @@ def native_ui_status():
             "ready":NATIVE_KEY_READY,
             "unlocked":GATE.allowed(),
             "has_session":(SESSION / ".session" / "session.json").is_file(),
-            "keyboard_enabled":KEYBOARD_ENABLED}
+            "keyboard_enabled":KEYBOARD_ENABLED,
+            "cli_available":verified_cli()}
 
 def native_key_action(action):
     global KEYBOARD_ENABLED, NATIVE_KEY_READY
     if action not in ("backup","restore","forget"):
         return False, b"FAIL native Proton key operation"
+    if action in ("backup","restore") and not verified_cli():
+        return False,b"FAIL native Proton key verified CLI unavailable"
     if action == "backup" and not GATE.allowed():
         return False, b"FAIL native key backup: unlock Passfish first"
     if action == "restore":
@@ -1137,6 +1165,28 @@ def native_ui_operation(conn, kind):
     ok,message=native_ui_prompt(conn,action)
     native_ui_done(conn,ok,message)
 
+def gui_install_cli(conn):
+    global CLI
+    GATE.close()
+    respond(conn,{"event":"install"})
+    try:
+        if not verified_cli():
+            cli_install.install(MANAGED_CLI)
+            CLI=MANAGED_CLI
+        if not verified_cli():
+            raise RuntimeError("CLI verification failed")
+    except (OSError,RuntimeError,ValueError,http.client.HTTPException):
+        native_ui_done(conn,False,"Proton CLI installation failed. Check the internet connection and retry.")
+        return
+    native_ui_done(conn,True)
+
+def development_probes_enabled():
+    try:
+        st=DEV_PROBE_FLAG.lstat()
+        return stat.S_ISREG(st.st_mode) and st.st_uid==0 and not st.st_mode&0o022
+    except OSError:
+        return False
+
 def main():
     if UID == 0:
         raise RuntimeError("Must run as normal user")
@@ -1145,8 +1195,8 @@ def main():
     join_private_keyring()
     secure_directory(RUNTIME)
     secure_directory(SESSION)
-    if not CLI.is_file() or not os.access(CLI, os.X_OK):
-        raise RuntimeError("Verified Pass CLI is missing")
+    # Keep the setup UI available on first run if the CLI is absent.
+    select_cli()
     # systemd owns one instance. Only remove a stale socket inside our private directory.
     if SOCKET.exists() or SOCKET.is_symlink():
         s = SOCKET.lstat()
@@ -1178,13 +1228,15 @@ def main():
                         req = request(conn)
                         if isinstance(req.get("kind"),str) and req["kind"].startswith("kbd-"):
                             keyboard_operation(conn,req)
+                        elif set(req) == {"kind"} and req["kind"] == "gui-cli-install":
+                            gui_install_cli(conn)
                         elif set(req) == {"kind"} and req["kind"] == "native-status-ui":
                             respond(conn,{"ok":True,"data":native_ui_status()})
                         elif set(req) == {"kind"} and req["kind"] in ("gui-native-backup","gui-native-forget"):
                             native_ui_operation(conn,req["kind"])
                         elif set(req) == {"kind"} and req["kind"] in NATIVE_ACTIONS:
                             native_key_operation(conn, req["kind"])
-                        elif set(req) == {"kind"} and (req["kind"] in ("keyring-check","native-key-status") or req["kind"] in PROBE_ACTIONS):
+                        elif set(req) == {"kind"} and (req["kind"] == "native-key-status" or (development_probes_enabled() and (req["kind"] == "keyring-check" or req["kind"] in PROBE_ACTIONS))):
                             service_diagnostic(conn, req["kind"])
                         elif req.get("kind") in GUI_ACTIONS and set(req) == {"kind"}:
                             gui_terminal(conn, req["kind"])

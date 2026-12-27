@@ -26,6 +26,18 @@ Page {
             width: parent.width
             spacing: Theme.paddingMedium
             PageHeader { title: "Settings" }
+            SectionHeader { text: "Proton Pass CLI" }
+            DetailItem {
+                label: "Installation"
+                value: !passBackend.statusKnown ? "Checking…" : (passBackend.cliAvailable ? "Verified 2.8.2" : "Missing or unverified")
+            }
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "Install verified CLI"
+                visible: passBackend.statusKnown && !passBackend.cliAvailable
+                enabled: !passBackend.busy
+                onClicked: page.leaveFor(function() { passBackend.installCli() })
+            }
             SectionHeader { text: "Session" }
             DetailItem {
                 label: "Remember session across reboots"
@@ -92,6 +104,12 @@ Page {
                 text: "Keyboard access must be enabled again after the backend restarts."
                 wrapMode: Text.Wrap
                 color: Theme.secondaryColor
+            }
+            SectionHeader { text: "Application" }
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "About Passfish"
+                onClicked: pageStack.push(Qt.resolvedUrl("AboutPage.qml"))
             }
         }
         VerticalScrollDecorator {}

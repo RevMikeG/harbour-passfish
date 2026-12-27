@@ -1,0 +1,4 @@
+#ifndef PASSFISH_VERSION_H
+#define PASSFISH_VERSION_H
+#define PASSFISH_VERSION "0.9.0-1"
+#endif

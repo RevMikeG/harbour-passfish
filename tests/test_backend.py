@@ -4,16 +4,23 @@ import json
 import multiprocessing
 import os
 import socket
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
 p = pathlib.Path(__file__).resolve().parents[1] / "backend/service.py"
+sys.path.insert(0,str(p.parent))
 spec = importlib.util.spec_from_file_location("backend", p)
 b = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(b)
 
 class BackendTests(unittest.TestCase):
+    def setUp(self):
+        self.integrity_patch=patch.object(b,"verified_cli",return_value=True)
+        self.integrity_patch.start()
+        self.addCleanup(self.integrity_patch.stop)
+
     def test_keyring_metadata_only(self):
         path="/home/defaultuser/.local/share/harbour-passfish/service-session"
         scoped=b.hashlib.sha256(path.encode()).hexdigest()
@@ -157,7 +164,7 @@ class BackendTests(unittest.TestCase):
             self.assertFalse(response.call_args.args[1]["ok"])
 
     def test_native_ui_status_only_booleans(self):
-        self.assertEqual(set(b.native_ui_status()),{"saved","ready","unlocked","has_session","keyboard_enabled"})
+        self.assertEqual(set(b.native_ui_status()),{"saved","ready","unlocked","has_session","keyboard_enabled","cli_available"})
         self.assertTrue(all(isinstance(v,bool) for v in b.native_ui_status().values()))
 
     def test_operations_allowlisted(self):
