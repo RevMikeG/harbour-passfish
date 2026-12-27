@@ -30,7 +30,7 @@ Page {
                 text: "An unofficial native Sailfish OS client for Proton Pass, using the official Proton Pass CLI. Not affiliated with Proton."
             }
             DetailItem { label: "Licence"; value: "GPL-3.0-or-later" }
-            DetailItem { label: "Tested CLI"; value: "2.8.2 (aarch64)" }
+            DetailItem { label: "Supported CLI"; value: "2.8.2 (aarch64)" }
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: "Proton CLI documentation"
@@ -41,7 +41,7 @@ Page {
                 width: parent.width-2*Theme.horizontalPageMargin
                 wrapMode: Text.Wrap
                 color: Theme.secondaryColor
-                text: "Private development preview. Passfish has not undergone an independent security audit. Do not use it as the sole copy of your passwords."
+                text: "Passfish has not undergone an independent security audit. Keep access to an official Proton client and your account recovery information."
             }
         }
         VerticalScrollDecorator {}

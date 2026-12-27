@@ -1,52 +1,27 @@
-# Security and release readiness
+# Security and privacy
 
-Passfish is an unofficial private development preview. It has not received an
-independent security review. Keep access to an official Proton Pass client and
-account recovery methods. Do not make Passfish your only password access method.
+Passfish is an unofficial Proton Pass client. It has not undergone an independent security audit. Keep access to an official Proton Pass client, your account recovery information and any recovery codes. Use Passfish at your own discretion.
 
-## Implemented safeguards
+## How Passfish handles your data
 
-- Official CLI 2.8.2 aarch64 is pinned to a published SHA-256 digest. The installer
-  uses certificate-validated HTTPS, refuses redirects, limits file size, and
-  verifies a private temporary file before renaming it. No remote install scripts,
-  unattended updates, or plaintext key fallback. Existing matching binaries are
-  accepted. Executable ownership, mode and identity are checked; the verification
-  cache is invalidated when file metadata changes.
-- Backend runs as a normal user in a dedicated kernel session keyring. IPC is
-  restricted and its local gate closes on lock and backend restart; it must
-  authenticate again. Optional storage of the exact scoped CLI key uses native
-  encrypted Sailfish Secrets with a separate custom passphrase. Restoring the key
-  alone does not unlock the Proton session. Disabling persistence invalidates its
-  marker even if collection cleanup fails.
-- The standard package excludes disposable native Secrets probe code and its
-  enabling marker. Real recovery controls are retained. Keyboard access is
-  explicit and checks the expected process identity; selection is confirmed.
+- **Official sign-in:** Proton account authentication takes place on Proton's website. Passfish uses the official, checksum-verified Proton Pass CLI 2.8.2 and a dedicated background service running as your normal Sailfish user.
+- **Session protection:** The service uses its own Linux kernel session keyring. Access is restricted to the installed app and its authorised keyboard bridge. Access closes on manual lock, inactivity, authentication failure or backend restart.
+- **Remembered sessions:** When you enable this option, the session encryption key is backed up in native Sailfish Secrets, protected by a separate custom storage passphrase. No plaintext key-file fallback is used. You must still unlock the Proton session. Forgetting a saved session disables restoration even if removing the old encrypted collection is interrupted.
+- **Vault data:** Passfish does not maintain its own persistent plaintext vault cache. Credentials are retrieved for the requested actions. Passwords, notes and authentication codes are hidden after the relevant timeout or when leaving the view.
+- **Keyboard:** Access is off by default and requires explicit enablement. Each credential is individually confirmed. Password insertion requires a masked or sensitive field. Pending values are cleared when the layout or input changes or the confirmation expires.
+- **Clipboard:** Passfish attempts to clear values it copies after 30 seconds or earlier expiry. Other software, clipboard history or an interrupted app may retain them.
+- **Updates:** Downloads use certificate-validated HTTPS and a pinned SHA-256 checksum. This is not a separate digital signature verification scheme. Passfish does not automatically update its CLI.
 
-## Remaining risks and release blockers
+## What to be aware of
 
-- The desktop file disables Sailjail; the systemd user backend, globally installed
-  Maliit integration, DBus service and downloaded executable need a packaging and
-  sandbox review before claiming compatibility with Sailfish Harbour. Run the
-  SDK validator and resolve its findings. Do not weaken system-wide security
-  policies to get a validator pass.
-- The same OS user, privileged processes or a compromised OS may interfere with
-  the application, CLI, keyboard, clipboard or Secrets. Path-based verification
-  before execution is not a defence against concurrent malicious same-user file
-  replacement. A digest received via the official HTTPS manifest is not a separate
-  signature verification scheme.
-- The optional native backup needs independent review of collection ownership,
-  authentication, cancellation, backup replacement, orphan cleanup, login/logout
-  invalidation, and restart recovery. A user must protect both passphrases.
-- Keyboard context and website hints are not a trusted binding to a verified
-  browser origin. Users must check the active destination before inserting a
-  credential. Clipboard clearing is best effort; other software may capture it.
-- Existing login metadata edits pass title/email/username through CLI arguments;
-  never put secret data there. New login secrets are supplied through stdin.
-- The tested CLI version must be reviewed promptly when upstream fixes appear.
-  A new pin should be tested against CLI schemas, authentication and key storage
-  behavior; this build does not auto-update or claim support for later releases.
-- Host-side unit tests are not a full security audit, SDK build, device test or
-  proof of safe operation on every Sailfish device.
+Sailjail is disabled because Passfish uses a user background service and an optional system keyboard. The app's local permission and executable identity checks are not a complete security boundary against other software running as the same user, concurrent changes to a user-owned executable, privileged software or a compromised operating system. Memory containing credentials cannot be guaranteed to be erased immediately.
 
-Report concerns privately to the maintainer without including vault contents,
-session keys, access tokens, passwords, TOTP seeds or authentication URLs.
+The keyboard's app and website suggestions are **not proof of the destination**. Check the actual website address and focused field before inserting credentials. Keep your Sailfish OS and other installed software up to date.
+
+Login metadata edits pass the new title, username and email to the CLI as command arguments, which may be visible to other processes. Never enter secrets in those fields. Use an official Proton Pass client for unsupported or sensitive field edits.
+
+The optional saved session is not an offline vault backup and cannot restore an expired or revoked Proton session. Protect the storage passphrase, Proton session lock code and account recovery information separately.
+
+## Reporting a concern
+
+Contact the maintainer privately with the Passfish version, Sailfish OS version and a description of the problem. Do not include vault contents, account authentication links, tokens, session keys, passwords, TOTP seeds, lock codes or storage passphrases.

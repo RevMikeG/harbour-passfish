@@ -72,7 +72,7 @@ def install(path):
         count=0
         deadline=time.monotonic()+180
         with os.fdopen(fd,"wb") as out:
-            req=urllib.request.Request(URL,headers={"User-Agent":"Passfish/0.9","Accept-Encoding":"identity"})
+            req=urllib.request.Request(URL,headers={"User-Agent":"Passfish/1.0","Accept-Encoding":"identity"})
             with opener.open(req,timeout=20) as response:
                 if response.geturl()!=URL or response.status!=200:
                     raise RuntimeError("Unexpected download response")

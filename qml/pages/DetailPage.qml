@@ -199,7 +199,7 @@ Page {
             Label {
                 x: Theme.horizontalPageMargin
                 width: parent.width-2*Theme.horizontalPageMargin
-                text: passBackend.message || (passBackend.detail.title && !passBackend.detail.isLogin && !passBackend.detail.isNote && !passBackend.detail.isAlias ? "This item type is not supported in this preview." : "")
+                text: passBackend.message || (passBackend.detail.title && !passBackend.detail.isLogin && !passBackend.detail.isNote && !passBackend.detail.isAlias ? "This item type is not supported in Passfish." : "")
                 visible: text.length>0
                 textFormat: Text.PlainText
                 wrapMode: Text.Wrap

@@ -15,7 +15,7 @@ contains(CONFIG, passfish_development_probes) {
     INSTALLS += devprobe
 }
 DISTFILES += tests/test_keyboardcaller.cpp tests/test_keyboard_search.js
-DISTFILES += qml/harbour-passfish.qml qml/pages/VaultsPage.qml qml/pages/SettingsPage.qml qml/pages/AboutPage.qml qml/pages/ItemsPage.qml qml/pages/DetailPage.qml harbour-passfish.desktop rpm/harbour-passfish.spec README.md COPYING backend/service.py backend/cli_install.py backend/passfish-backend.service tests/test_backend.py tests/test_ui_contract.py tests/test_cli_install.py SECURITY.md
+DISTFILES += qml/harbour-passfish.qml qml/pages/VaultsPage.qml qml/pages/SettingsPage.qml qml/pages/AboutPage.qml qml/pages/ItemsPage.qml qml/pages/DetailPage.qml harbour-passfish.desktop rpm/harbour-passfish.spec README.md COPYING backend/service.py backend/cli_install.py backend/passfish-backend.service tests/test_backend.py tests/test_ui_contract.py tests/test_cli_install.py SECURITY.md RELEASE_NOTES.md
 appqml.path = /usr/share/harbour-passfish
 appqml.files = qml
 desktopfile.path = /usr/share/applications
