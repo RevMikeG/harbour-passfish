@@ -58,11 +58,18 @@ class PassBackend : public QObject {
     Q_PROPERTY(bool authCanOpen READ authCanOpen NOTIFY changed)
     Q_PROPERTY(QString authPrompt READ authPrompt NOTIFY changed)
     Q_PROPERTY(QString authMessage READ authMessage NOTIFY changed)
+    Q_PROPERTY(bool nativeWaiting READ nativeWaiting NOTIFY changed)
+    Q_PROPERTY(bool nativeSaved READ nativeSaved NOTIFY changed)
+    Q_PROPERTY(bool nativeReady READ nativeReady NOTIFY changed)
+    Q_PROPERTY(bool sessionUnlocked READ sessionUnlocked NOTIFY changed)
+    Q_PROPERTY(bool hasSession READ hasSession NOTIFY changed)
+    Q_PROPERTY(bool statusKnown READ statusKnown NOTIFY changed)
+    Q_PROPERTY(bool keyboardEnabled READ keyboardEnabled NOTIFY changed)
 public:
     explicit PassBackend(QObject *parent=nullptr) : QObject(parent) {
         idle.setSingleShot(true);
         connect(&idle, &QTimer::timeout, this, [this](){
-            if(!auth) { clearClipboard(); suspend(); msg="Passfish locked after inactivity. Unlock session to continue."; emit changed(); }
+            if(!auth) { clearClipboard(); suspend(); unlockedSession=false; msg="Passfish locked after inactivity. Unlock session to continue."; emit changed(); }
         });
         expiry.setSingleShot(true);
         connect(&expiry, &QTimer::timeout, this, &PassBackend::hidePassword);
@@ -107,13 +114,24 @@ public:
     bool authCanOpen() const { return !authUrl.isEmpty(); }
     QString authPrompt() const { return prompt; }
     QString authMessage() const { return authMsg; }
+    bool nativeWaiting() const { return waitingNative; }
+    bool nativeSaved() const { return savedNative; }
+    bool nativeReady() const { return readyNative; }
+    bool sessionUnlocked() const { return unlockedSession; }
+    bool hasSession() const { return existingSession; }
+    bool statusKnown() const { return knowStatus; }
+    bool keyboardEnabled() const { return enabledKeyboard; }
+    Q_INVOKABLE void rememberSession() { if(unlockedSession && !savedNative) startAuth("gui-native-backup"); }
+    Q_INVOKABLE void forgetSession() { startAuth("gui-native-forget"); }
+    Q_INVOKABLE void checkSession() { if(!busy()) { statusPending=true; resume(); } }
 
     Q_INVOKABLE void signIn() { startAuth("gui-login"); }
     Q_INVOKABLE void unlock() { startAuth("gui-unlock"); }
     Q_INVOKABLE void createLock() { startAuth("gui-create-lock"); }
     Q_INVOKABLE void signOut() { startAuth("gui-logout"); }
     Q_INVOKABLE void cancelAuth() {
-        closeAuth(); msg="Authentication cancelled."; emit changed();
+        if(waitingNative) return; // Cancel the system-owned dialog itself.
+        closeAuth(); statusPending=true; msg="Authentication cancelled."; emit changed(); resume();
     }
     Q_INVOKABLE void openProton() {
         if(auth && approvedAuthUrl(authUrl)){
@@ -133,8 +151,9 @@ public:
     }
     void resume() {
         if(clipboardDeadline && QDateTime::currentMSecsSinceEpoch()>=clipboardDeadline) clearClipboard();
-        if(!auth && refreshPending && QGuiApplication::applicationState()==Qt::ApplicationActive){
-            refreshPending=false; loadVaults();
+        if(!busy() && (refreshPending || statusPending) &&
+           QGuiApplication::applicationState()==Qt::ApplicationActive) {
+            statusPending=false; run("native-status-ui");
         }
     }
 
@@ -268,6 +287,7 @@ public:
     Q_INVOKABLE void suspend() {
         // Do not cancel an explicit lock just because the app loses focus.
         if(!active || (task!="lock" && !writing())) cancel();
+        statusPending=true;
         hidePassword(); hideNote(); hideTotp(); lastAlias.clear(); dd.clear(); ii.clear(); vv.clear();
         selectedShare.clear(); selectedItem.clear();
         msg="For privacy, refresh the vault list when you return."; emit changed();
@@ -286,6 +306,7 @@ public:
         idle.stop();
         clearClipboard();
         refreshPending=false;
+        unlockedSession=false;
         suspend();
         run("lock");
     }
@@ -310,7 +331,21 @@ private:
     QByteArray authBuffer;
     QUrl authUrl;
     QString prompt,authMsg,authKind;
-    bool refreshPending=true;
+    bool refreshPending=true,statusPending=true;
+    bool waitingNative=false,savedNative=false,readyNative=false,unlockedSession=false;
+    bool existingSession=false,knowStatus=false,enabledKeyboard=false;
+
+    void applyStatus(const QJsonObject &status) {
+        if(!status.value("saved").isBool() || !status.value("ready").isBool() ||
+           !status.value("unlocked").isBool() || !status.value("has_session").isBool() ||
+           !status.value("keyboard_enabled").isBool()) return;
+        savedNative=status.value("saved").toBool();
+        readyNative=status.value("ready").toBool();
+        unlockedSession=status.value("unlocked").toBool();
+        existingSession=status.value("has_session").toBool();
+        enabledKeyboard=status.value("keyboard_enabled").toBool();
+        knowStatus=true;
+    }
 
     static bool isMutation(const QString &kind) {
         return kind=="create-login" || kind=="create-note" || kind=="create-alias" || kind=="edit-login" || kind=="trash-login";
@@ -324,14 +359,14 @@ private:
                url.query()=="app=pass" && url.fragment().startsWith("payload=") && url.fragment().size()>8;
     }
     void closeAuth() {
-        authUrl.clear(); prompt.clear(); authMsg.clear();
+        authUrl.clear(); prompt.clear(); authMsg.clear(); waitingNative=false;
         authBuffer.fill(0); authBuffer.clear();
         if(!auth) return;
         QLocalSocket *p=auth; auth=nullptr;
         disconnect(p,nullptr,this,nullptr); p->abort(); p->deleteLater();
     }
     void authFailed(const QString &message) {
-        closeAuth(); msg=message; emit changed();
+        closeAuth(); statusPending=true; unlockedSession=false; msg=message; emit changed();
     }
     void startAuth(const QString &kind) {
         if(busy() || QGuiApplication::applicationState()!=Qt::ApplicationActive) return;
@@ -372,7 +407,19 @@ private:
                 }
                 const QJsonObject obj=doc.object();
                 const QString event=obj.value("event").toString();
-                if(event=="url" && kind=="gui-login"){
+                if(event=="native" && (kind=="gui-unlock" || kind=="gui-logout" ||
+                   kind=="gui-native-backup" || kind=="gui-native-forget")) {
+                    const QString operation=obj.value("value").toString();
+                    if(operation!="restore" && operation!="backup" && operation!="forget"){
+                        authFailed("Unexpected native security operation."); return;
+                    }
+                    prompt.clear(); authUrl.clear(); waitingNative=true;
+                    authMsg=operation=="restore" ? "Restore session in the Sailfish security dialogue…" :
+                        operation=="backup" ? "Choose and confirm a separate storage passphrase…" :
+                        "Remove the saved key in the Sailfish security dialogue…";
+                } else if(event=="native-end" && waitingNative){
+                    waitingNative=false; authMsg="Continuing…";
+                } else if(event=="url" && kind=="gui-login"){
                     const QUrl url=QUrl::fromEncoded(obj.value("value").toString().toUtf8(),QUrl::StrictMode);
                     if(!approvedAuthUrl(url)){ authFailed("Unexpected sign-in URL."); return; }
                     authUrl=url; authMsg="Open Proton sign-in to continue.";
@@ -386,17 +433,21 @@ private:
                     authMsg="Enter the requested code below.";
                 } else if(event=="done"){
                     const bool ok=obj.value("ok").toBool();
+                    applyStatus(obj.value("status").toObject());
                     closeAuth();
-                    if(!ok){ msg=obj.value("error").toString("Authentication operation failed. Try again or use terminal recovery."); emit changed(); return; }
+                    statusPending=true;
+                    if(!ok){ msg=obj.value("error").toString("Authentication operation failed. Try again or use terminal recovery."); emit changed(); resume(); return; }
                     if(kind=="gui-logout"){ msg="Signed out."; }
                     else if(kind=="gui-create-lock"){ msg="Session lock created. Unlock to continue."; }
+                    else if(kind=="gui-native-backup"){ msg="Session will be remembered across reboots."; refreshPending=true; }
+                    else if(kind=="gui-native-forget"){ msg="Saved session backup removed."; refreshPending=true; }
                     else { msg="Authenticated."; refreshPending=true; }
                     emit changed(); resume(); return;
                 } else { authFailed("Unexpected authentication response."); return; }
                 emit changed();
             }
         });
-        QTimer::singleShot(660000,p,[this,p](){ if(auth==p) authFailed("Authentication timed out."); });
+        QTimer::singleShot(1400000,p,[this,p](){ if(auth==p) authFailed("Authentication timed out."); });
         p->connectToServer(socketPath());
     }
 
@@ -431,7 +482,8 @@ private:
         if(request.size()>32768){ request.fill(0); msg="Login data is too large."; emit changed(); return; }
         QLocalSocket *p=new QLocalSocket(this);
         active=p; task=kind;
-        msg="Contacting Passfish backend…"; emit changed();
+        if(kind!="native-status-ui") msg="Contacting Passfish backend…";
+        emit changed();
         connect(p,&QLocalSocket::connected,this,[this,p,request]() mutable {
             if(active==p) p->write(request);
             request.fill(0); request.clear();
@@ -456,15 +508,25 @@ private:
             }
             const QJsonObject envelope=doc.object();
             if(!envelope.value("ok").toBool()){
-                idle.stop(); clearClipboard(); suspend(); msg=envelope.value("error").toString("Backend request failed."); emit changed(); return;
+                unlockedSession=false; idle.stop(); clearClipboard(); suspend(); msg=envelope.value("error").toString("Backend request failed."); emit changed(); return;
             }
-            if(kind=="lock"){ msg="Session locked. Select Unlock session to continue."; emit changed(); return; }
+            if(kind=="native-status-ui"){
+                applyStatus(envelope.value("data").toObject());
+                const bool refresh=refreshPending; refreshPending=false; statusPending=false;
+                emit changed();
+                if(refresh && unlockedSession && QGuiApplication::applicationState()==Qt::ApplicationActive)
+                    loadVaults();
+                return;
+            }
+            if(kind=="lock"){ unlockedSession=false; msg="Session locked. Select Unlock session to continue."; emit changed(); return; }
             if(kind=="kbd-enable"){
+                enabledKeyboard=true; unlockedSession=false;
                 idle.stop(); clearClipboard(); suspend();
                 msg="Keyboard access enabled for this backend session. Unlock with your existing session code.";
                 emit changed(); return;
             }
             if(kind=="kbd-disable"){
+                enabledKeyboard=false;
                 msg="Keyboard access disabled."; emit changed(); return;
             }
             if(kind=="create-alias"){
@@ -539,7 +601,7 @@ private:
                     if(ok && totpRemaining()==0) code.clear();
                 }
             }
-            if(ok && kind!="totp") idle.start(300000);
+            if(ok && kind!="totp") { unlockedSession=true; idle.start(300000); }
             else if(!ok) { clearClipboard(); suspend(); }
             msg=ok?QString():QString("Unexpected or unsupported item response."); emit changed();
         });

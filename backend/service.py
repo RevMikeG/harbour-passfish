@@ -406,6 +406,9 @@ def standard(conn, req):
     kind = req["kind"]
     if kind == "lock":
         GATE.close()
+        if native_marker_present() and not NATIVE_KEY_READY:
+            respond(conn, {"ok":False,"error":"Restore the saved session before issuing Proton commands."})
+            return
     elif not GATE.allowed():
         respond(conn, {"ok": False, "error": LOCKED})
         return
@@ -490,6 +493,16 @@ INTERACTIVE = {
 
 def terminal(conn, kind):
     secure_directory(SESSION)
+    if kind == "logout" and native_marker_present():
+        # Same removal policy for terminal sign-out. Native prompts are still
+        # owned by Sailfish; do not route their passphrases through the PTY.
+        for action in (("restore","forget") if not NATIVE_KEY_READY else ("forget",)):
+            GATE.close()
+            conn.sendall(("Complete Sailfish security dialogue ("+action+").\r\n").encode("ascii"))
+            ok,message=native_key_action(action)
+            if not ok:
+                conn.sendall(message+b"\r\n[Passfish backend: command exit 1]\r\n")
+                return
     error = auth_begin(kind)
     if error:
         conn.sendall(("\r\n" + error + "\r\n[Passfish backend: command exit 1]\r\n").encode())
@@ -616,9 +629,11 @@ def auth_input(req, awaiting):
 def gui_terminal(conn, kind):
     secure_directory(SESSION)
     action = kind[4:]
+    if not prepare_native_auth(conn,action):
+        return
     error = auth_begin(action)
     if error:
-        respond(conn, {"event": "done", "ok": False, "error": error})
+        native_ui_done(conn,False,error)
         return
     args = GUI_ACTIONS[kind]
     pid, master = pty.fork()
@@ -686,10 +701,7 @@ def gui_terminal(conn, kind):
             time.sleep(0.05)
         code = os.waitstatus_to_exitcode(status) if status is not None else -1
         ok, error = auth_finish(action, code, challenged, submitted, diagnostic)
-        event = {"event": "done", "ok": ok}
-        if error:
-            event["error"] = error
-        respond(conn, event)
+        native_ui_done(conn,ok,error)
     except (ValueError, OSError, UnicodeError):
         pass
     finally:
@@ -1046,18 +1058,24 @@ def service_diagnostic(conn, kind):
 
 NATIVE_ACTIONS = frozenset(("native-key-backup", "native-key-restore", "native-key-forget"))
 
-def native_key_operation(conn, kind):
+def native_ui_status():
+    return {"saved":native_marker_present(),
+            "ready":NATIVE_KEY_READY,
+            "unlocked":GATE.allowed(),
+            "has_session":(SESSION / ".session" / "session.json").is_file(),
+            "keyboard_enabled":KEYBOARD_ENABLED}
+
+def native_key_action(action):
     global KEYBOARD_ENABLED, NATIVE_KEY_READY
-    action = kind.rsplit("-", 1)[1]
-    if kind not in NATIVE_ACTIONS:
-        return
+    if action not in ("backup","restore","forget"):
+        return False, b"FAIL native Proton key operation"
     if action == "backup" and not GATE.allowed():
-        conn.sendall(b"FAIL native key backup: unlock Passfish first\r\n")
-        return
+        return False, b"FAIL native key backup: unlock Passfish first"
     if action == "restore":
-        # Restoring the on-disk encryption key never opens the login gate.
         GATE.close()
         KEYBOARD_ENABLED = False
+    if action == "forget":
+        NATIVE_KEY_READY = False
     try:
         output = subprocess.run([APP, "--native-proton-key-helper"],
                                 input=(action + "\n").encode("ascii"),
@@ -1068,15 +1086,56 @@ def native_key_operation(conn, kind):
                     "forget": b"PASS native Proton key backup removed"}[action]
         if output.returncode == 0 and output.stdout.strip() == expected:
             NATIVE_KEY_READY = action in ("backup", "restore")
-            message = expected
-        else:
-            # Only fixed helper failure statuses, never daemon text or other
-            # outputs. Helper never returns key bytes or fingerprints.
-            match = re.fullmatch(rb"FAIL native Proton key [a-zA-Z0-9 ;()_-]{1,150}", output.stderr.strip())
-            message = match.group(0) if match else b"FAIL native Proton key operation"
+            return True, expected
+        # Only fixed helper failure statuses, never daemon or arbitrary text.
+        match = re.fullmatch(rb"FAIL native Proton key [a-zA-Z0-9 ;()_-]{1,150}", output.stderr.strip())
+        return False, match.group(0) if match else b"FAIL native Proton key operation"
     except (OSError, subprocess.TimeoutExpired):
-        message = b"FAIL native Proton key helper unavailable or timed out"
-    conn.sendall(message + b"\r\n")
+        return False, b"FAIL native Proton key helper unavailable or timed out"
+
+def native_key_operation(conn, kind):
+    if kind in NATIVE_ACTIONS:
+        _, message = native_key_action(kind.rsplit("-",1)[1])
+        conn.sendall(message + b"\r\n")
+
+def native_ui_prompt(conn, action):
+    # Sailfish owns the custom passphrase dialog; never proxy its input
+    # or its key data through the app's authentication socket.
+    respond(conn, {"event":"native","value":action})
+    ok,message=native_key_action(action)
+    respond(conn, {"event":"native-end"})
+    return ok,message
+
+def native_ui_done(conn, ok, message=None):
+    event={"event":"done","ok":ok,"status":native_ui_status()}
+    if not ok and message:
+        event["error"]=message.decode("ascii") if isinstance(message,bytes) else message
+    respond(conn,event)
+
+def prepare_native_auth(conn, action):
+    if action not in ("unlock","logout") or not native_marker_present():
+        return True
+    if not NATIVE_KEY_READY:
+        ok,message=native_ui_prompt(conn,"restore")
+        if not ok:
+            native_ui_done(conn,False,message)
+            return False
+    if action=="logout":
+        # Delete the encrypted backup before normal official CLI logout.
+        # A canceled removal leaves the gate closed and logout unperformed.
+        GATE.close()
+        ok,message=native_ui_prompt(conn,"forget")
+        if not ok:
+            native_ui_done(conn,False,message)
+            return False
+    return True
+
+def native_ui_operation(conn, kind):
+    action={"gui-native-backup":"backup","gui-native-forget":"forget"}.get(kind)
+    if not action:
+        return
+    ok,message=native_ui_prompt(conn,action)
+    native_ui_done(conn,ok,message)
 
 def main():
     if UID == 0:
@@ -1119,6 +1178,10 @@ def main():
                         req = request(conn)
                         if isinstance(req.get("kind"),str) and req["kind"].startswith("kbd-"):
                             keyboard_operation(conn,req)
+                        elif set(req) == {"kind"} and req["kind"] == "native-status-ui":
+                            respond(conn,{"ok":True,"data":native_ui_status()})
+                        elif set(req) == {"kind"} and req["kind"] in ("gui-native-backup","gui-native-forget"):
+                            native_ui_operation(conn,req["kind"])
                         elif set(req) == {"kind"} and req["kind"] in NATIVE_ACTIONS:
                             native_key_operation(conn, req["kind"])
                         elif set(req) == {"kind"} and (req["kind"] in ("keyring-check","native-key-status") or req["kind"] in PROBE_ACTIONS):

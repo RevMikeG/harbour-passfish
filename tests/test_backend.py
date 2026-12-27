@@ -106,6 +106,60 @@ class BackendTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(b,"SESSION",pathlib.Path(tmp)/"service-session"):
             self.assertEqual(b.native_marker(),pathlib.Path(tmp)/"native-state"/b.NATIVE_MARKER)
 
+    def test_native_gui_unlock_restores_before_cli(self):
+        from unittest.mock import Mock
+        conn=Mock()
+        gate=b.AccessGate()
+        with patch.object(b,"native_marker_present",return_value=True), patch.object(b,"NATIVE_KEY_READY",False), \
+             patch.object(b,"GATE",gate), patch.object(b,"native_key_action",return_value=(True,b"PASS")) as action, \
+             patch.object(b,"respond") as response:
+            self.assertTrue(b.prepare_native_auth(conn,"unlock"))
+            action.assert_called_once_with("restore")
+            self.assertFalse(gate.allowed())
+            self.assertEqual(response.call_args_list[0].args[1],{"event":"native","value":"restore"})
+
+    def test_native_gui_logout_restores_then_forgets(self):
+        from unittest.mock import Mock
+        conn=Mock()
+        with patch.object(b,"native_marker_present",return_value=True), patch.object(b,"NATIVE_KEY_READY",False), \
+             patch.object(b,"native_key_action",return_value=(True,b"PASS")) as action, patch.object(b,"respond"):
+            self.assertTrue(b.prepare_native_auth(conn,"logout"))
+            self.assertEqual([c.args[0] for c in action.call_args_list],["restore","forget"])
+
+    def test_failed_native_restore_stops_gui_unlock(self):
+        from unittest.mock import Mock
+        conn=Mock()
+        with patch.object(b,"native_marker_present",return_value=True), patch.object(b,"NATIVE_KEY_READY",False), \
+             patch.object(b,"native_key_action",return_value=(False,b"FAIL native key")) as action, \
+             patch.object(b,"cli_call") as cli, patch.object(b,"respond") as response:
+            b.gui_terminal(conn,"gui-unlock")
+            action.assert_called_once_with("restore")
+            cli.assert_not_called()
+            self.assertFalse(response.call_args.args[1]["ok"])
+
+    def test_gui_logout_failed_forget_does_not_call_cli(self):
+        from unittest.mock import Mock
+        conn=Mock()
+        with patch.object(b,"native_marker_present",return_value=True), patch.object(b,"NATIVE_KEY_READY",True), \
+             patch.object(b,"native_key_action",return_value=(False,b"FAIL native key")) as action, \
+             patch.object(b,"cli_call") as cli, patch.object(b,"respond") as response:
+            b.gui_terminal(conn,"gui-logout")
+            action.assert_called_once_with("forget")
+            cli.assert_not_called()
+            self.assertFalse(response.call_args.args[1]["ok"])
+
+    def test_lock_does_not_start_cli_before_native_restore(self):
+        with patch.object(b,"native_marker_present",return_value=True), patch.object(b,"NATIVE_KEY_READY",False), \
+             patch.object(b,"GATE",b.AccessGate()),patch.object(b,"secure_directory"), \
+             patch.object(b,"cli_call") as cli,patch.object(b,"respond") as response:
+            b.standard(None,{"kind":"lock"})
+            cli.assert_not_called()
+            self.assertFalse(response.call_args.args[1]["ok"])
+
+    def test_native_ui_status_only_booleans(self):
+        self.assertEqual(set(b.native_ui_status()),{"saved","ready","unlocked","has_session","keyboard_enabled"})
+        self.assertTrue(all(isinstance(v,bool) for v in b.native_ui_status().values()))
+
     def test_operations_allowlisted(self):
         self.assertEqual(b.operation({"kind":"vaults"}), ["vault","list","--output","json"])
         for req in ({"kind":"export"}, {"kind":"items","share":"--help"},
@@ -665,7 +719,9 @@ class BackendTests(unittest.TestCase):
                     self.assertEqual(prompt,{"event":"prompt","value":"extra-password"})
                     client.sendall(b'{"kind":"input","value":"DUMMY_TEST_ONLY"}\n')
                     result=json.loads(reader.readline())
-                    self.assertEqual(result,{"event":"done","ok":True})
+                    self.assertEqual(result["event"],"done")
+                    self.assertTrue(result["ok"])
+                    self.assertTrue(result["status"]["unlocked"])
             finally:
                 client.close()
                 proc.join(4)

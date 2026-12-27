@@ -21,9 +21,26 @@ Page {
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: "Refresh"
-                visible: !passBackend.authBusy
+                visible: !passBackend.authBusy && passBackend.sessionUnlocked
                 enabled: !passBackend.busy
                 onClicked: passBackend.loadVaults()
+            }
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: passBackend.nativeSaved && !passBackend.nativeReady
+                      ? "Restore saved session" : "Unlock session"
+                visible: passBackend.statusKnown && !passBackend.sessionUnlocked &&
+                         (passBackend.hasSession || passBackend.nativeSaved) && !passBackend.authBusy
+                enabled: !passBackend.busy
+                onClicked: passBackend.unlock()
+            }
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "Sign in"
+                visible: passBackend.statusKnown && !passBackend.hasSession &&
+                         !passBackend.nativeSaved && !passBackend.authBusy
+                enabled: !passBackend.busy
+                onClicked: passBackend.signIn()
             }
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
@@ -59,7 +76,7 @@ Page {
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: "Cancel"
-                visible: passBackend.authBusy
+                visible: passBackend.authBusy && !passBackend.nativeWaiting
                 onClicked: { secretInput.text = ""; passBackend.cancelAuth() }
             }
         }
@@ -82,14 +99,11 @@ Page {
             }
         }
         PullDownMenu {
-            MenuItem { text: "Disable keyboard access"; enabled: !passBackend.busy; onClicked: passBackend.disableKeyboard() }
-            MenuItem { text: "Enable keyboard access"; enabled: !passBackend.busy && passBackend.vaults.length>0; onClicked: passBackend.enableKeyboard() }
-            MenuItem { text: "Sign out"; enabled: !passBackend.busy; onClicked: signOutConfirmation.execute("Signing out", function() { passBackend.signOut() }) }
-            MenuItem { text: "Set session lock"; enabled: !passBackend.busy; onClicked: passBackend.createLock() }
-            MenuItem { text: "Unlock session"; enabled: !passBackend.busy; onClicked: passBackend.unlock() }
-            MenuItem { text: "Sign in"; enabled: !passBackend.busy; onClicked: passBackend.signIn() }
-            MenuItem { text: "Lock session"; enabled: !passBackend.busy; onClicked: passBackend.lockSession() }
-            MenuItem { text: "Refresh"; enabled: !passBackend.busy; onClicked: passBackend.loadVaults() }
+            MenuItem { text: "Settings"; enabled: !passBackend.busy; onClicked: pageStack.push(Qt.resolvedUrl("SettingsPage.qml")) }
+            MenuItem { text: "Sign out"; enabled: !passBackend.busy && (passBackend.hasSession || passBackend.nativeSaved); onClicked: signOutConfirmation.execute("Signing out", function() { passBackend.signOut() }) }
+            MenuItem { text: "Unlock session"; enabled: !passBackend.busy && (passBackend.hasSession || passBackend.nativeSaved); onClicked: passBackend.unlock() }
+            MenuItem { text: "Sign in"; enabled: !passBackend.busy && !passBackend.nativeSaved; onClicked: passBackend.signIn() }
+            MenuItem { text: "Lock session"; enabled: !passBackend.busy && passBackend.sessionUnlocked; onClicked: passBackend.lockSession() }
         }
         VerticalScrollDecorator {}
     }

@@ -1,4 +1,4 @@
-# Passfish 0.8.0 — private development preview
+# Passfish 0.8.1 — private development preview
 
 Unofficial native Sailfish OS client for Proton Pass using separately installed official Pass CLI.
 Not affiliated with Proton. GPL-3.0-or-later.
@@ -446,3 +446,30 @@ a new backup. Before and after reboot use:
 
 Expected after backup: marker present, kernel ready yes. After reboot:
 marker present, kernel ready no; restore explicitly first.
+
+## 0.8.1-1 graphical native session persistence
+
+Settings: enable Remember session only after unlocking Passfish. The system
+Sailfish Secrets prompt handles the storage passphrase. On startup, Passfish
+queries only boolean session status; when a remembered key needs restoring,
+Restore saved session runs native restoration and then the normal verified
+Proton session lock challenge. Restoring the encryption key alone never opens
+the gate. Native dialogs handle their own cancellation; no passphrase is
+relayed through QML. Existing terminal recovery commands remain.
+
+Graphical sign-out restores the key first if necessary and removes the saved
+native collection before running official logout; if the native step fails
+the logout is not attempted. Forget removes the marker first even if native
+collection deletion fails; a leftover encrypted collection can be removed
+from Settings > Remove previous backup. Terminal sign-out also restores and forgets a saved backup before official
+logout. Explicitly forget a leftover backup if a previous removal failed.
+
+The Settings page also contains session-lock configuration and the
+per-backend keyboard access control. Vaults has five or fewer pulley items.
+
+Device test: install and restart the backend, launch Passfish, select Restore
+saved session, enter the native storage passphrase and then the Proton session
+lock code. Verify vault access. Test cancelling each security prompt, locking
+and unlocking again (no native prompt while already restored), Settings
+forget and re-enable, reboot and restore, keyboard opt-in, and sign-out
+removes the backup. No changes to the native helper format or collection name.
