@@ -34,6 +34,7 @@
 #include <QFile>
 #include "keyboardcaller.h"
 #include "secureprobe.h"
+#include "nativekey.h"
 #include <sys/stat.h>
 #include <sys/resource.h>
 
@@ -717,6 +718,10 @@ static int keyboardBridgeMain(int argc,char *argv[]) {
 
 int main(int argc,char *argv[]) {
     if(argc==2){
+        if(std::strcmp(argv[1],"--native-proton-key-helper")==0) return nativeKeyMain(argc,argv);
+        if(std::strcmp(argv[1],"--service-native-key-backup")==0) return terminalCommand("native-key-backup");
+        if(std::strcmp(argv[1],"--service-native-key-restore")==0) return terminalCommand("native-key-restore");
+        if(std::strcmp(argv[1],"--service-native-key-forget")==0) return terminalCommand("native-key-forget");
         if(std::strcmp(argv[1],"--native-service-collection-probe")==0) return secureStableProbeMain(argc,argv,true);
         if(std::strcmp(argv[1],"--service-keyring-check")==0) return terminalCommand("keyring-check");
         if(std::strcmp(argv[1],"--service-storage-probe-write")==0) return terminalCommand("storage-probe-write");

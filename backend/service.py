@@ -30,6 +30,7 @@ RUNTIME = Path("/run/user") / str(UID) / "passfish"
 SOCKET = RUNTIME / "backend.sock"
 CLI = Path.home() / "protonpass-test/bin/pass-cli"
 SESSION = Path.home() / ".local/share/harbour-passfish/service-session"
+NATIVE_MARKER = "passfish-native-restore-v1"
 MAX_REQUEST = 32768
 MAX_RESPONSE = 8 * 1024 * 1024
 
@@ -339,6 +340,12 @@ def auth_begin(kind):
     global KEYBOARD_ENABLED
     if kind in ("login","logout"):
         KEYBOARD_ENABLED = False
+        # The old native backup must never restore a replacement session.
+        try:
+            (SESSION / NATIVE_MARKER).unlink(missing_ok=True)
+        except OSError:
+            GATE.close()
+            return "Could not disable the old native restore marker; session unchanged."
     GATE.close()
     if kind != "unlock":
         return None
@@ -953,7 +960,9 @@ def keyboard_operation(conn, req):
 def keyring_metadata(lines, session_path):
     scoped = "cli-local-key:" + hashlib.sha256(os.fsencode(session_path)).hexdigest()
     known = {"keyring-rs:" + scoped + "@ProtonPassCLI",
-             "keyring-rs:cli-local-key@ProtonPassCLI"}
+             "keyring-rs:cli-local-key@ProtonPassCLI",
+             "keyring:ProtonPassCLI@" + scoped,
+             "keyring:ProtonPassCLI@cli-local-key"}
     result = {"scoped": 0, "legacy": 0, "other": 0}
     for line in lines:
         fields = line.split(None, 8)
@@ -1002,6 +1011,39 @@ def service_diagnostic(conn, kind):
         return
     conn.sendall((message + "\r\n").encode("ascii"))
 
+NATIVE_ACTIONS = frozenset(("native-key-backup", "native-key-restore", "native-key-forget"))
+
+def native_key_operation(conn, kind):
+    global KEYBOARD_ENABLED
+    action = kind.rsplit("-", 1)[1]
+    if kind not in NATIVE_ACTIONS:
+        return
+    if action == "backup" and not GATE.allowed():
+        conn.sendall(b"FAIL native key backup: unlock Passfish first\r\n")
+        return
+    if action == "restore":
+        # Restoring the on-disk encryption key never opens the login gate.
+        GATE.close()
+        KEYBOARD_ENABLED = False
+    try:
+        output = subprocess.run([APP, "--native-proton-key-helper"],
+                                input=(action + "\n").encode("ascii"),
+                                env=environment(), stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, timeout=350, check=False)
+        expected = {"backup": b"PASS native Proton key backed up",
+                    "restore": b"PASS native Proton key restored",
+                    "forget": b"PASS native Proton key backup removed"}[action]
+        if output.returncode == 0 and output.stdout.strip() == expected:
+            message = expected
+        else:
+            # Only fixed helper failure statuses, never daemon text or other
+            # outputs. Helper never returns key bytes or fingerprints.
+            match = re.fullmatch(rb"FAIL native Proton key [a-zA-Z0-9 ;()_-]{1,150}", output.stderr.strip())
+            message = match.group(0) if match else b"FAIL native Proton key operation"
+    except (OSError, subprocess.TimeoutExpired):
+        message = b"FAIL native Proton key helper unavailable or timed out"
+    conn.sendall(message + b"\r\n")
+
 def main():
     if UID == 0:
         raise RuntimeError("Must run as normal user")
@@ -1043,6 +1085,8 @@ def main():
                         req = request(conn)
                         if isinstance(req.get("kind"),str) and req["kind"].startswith("kbd-"):
                             keyboard_operation(conn,req)
+                        elif set(req) == {"kind"} and req["kind"] in NATIVE_ACTIONS:
+                            native_key_operation(conn, req["kind"])
                         elif set(req) == {"kind"} and (req["kind"] == "keyring-check" or req["kind"] in PROBE_ACTIONS):
                             service_diagnostic(conn, req["kind"])
                         elif req.get("kind") in GUI_ACTIONS and set(req) == {"kind"}:

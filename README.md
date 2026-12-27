@@ -383,3 +383,39 @@ Cleanup of only the new dummy collection:
 
 No real key migration, storage or recovery has been implemented. The CLI
 provider remains kernel keyring; a backend restart can still require login.
+
+## 0.8.0-2 opt-in native key persistence
+
+Experimental: back up only the exact session-scoped Proton CLI kernel key,
+directly linked in the backend's private keyring, into an owner-only native
+encrypted collection with custom-passphrase authentication on every access.
+Supported key labels are the current and previous scoped naming formats;
+legacy unscoped keys and unsupported payloads fail closed. No key data or
+fingerprint is printed, sent over the backend request socket or put in files,
+arguments or the environment. A non-secret random marker in the private CLI
+session directory binds restoration to this backup; sign-in and sign-out
+invalidate it. The native collection must be explicitly forgotten before any
+new backup. Qt/native Secrets and kernel transient memory are not a defence
+against a fully compromised OS or all same-user attacks.
+
+After installing, restart the backend and sign in normally if necessary.
+Set a Proton session lock if needed and unlock Passfish, then:
+
+    harbour-passfish --service-keyring-check
+    harbour-passfish --service-native-key-backup
+
+Choose a strong separate custom passphrase through the native prompt. After
+reboot, unlock the device, ensure the backend is active, and BEFORE any
+Proton sign-in, refresh or unlock operation run:
+
+    harbour-passfish --service-native-key-restore
+    harbour-passfish --service-unlock
+
+Restoration never opens Passfish's authentication gate; the existing Proton
+session code remains required. If restoration fails, do not keep retrying
+or use other key providers. Normal login remains the recovery option.
+Forget the backup (disables the marker before deletion):
+
+    harbour-passfish --service-native-key-forget
+
+No automatic restoration or plaintext fallback is implemented.

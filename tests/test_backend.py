@@ -38,6 +38,51 @@ class BackendTests(unittest.TestCase):
             b.service_diagnostic(conn,"storage-probe-read")
             self.assertEqual(conn.sendall.call_args.args[0],b"FAIL service native probe (error 11)\r\n")
 
+    def test_modern_scoped_kernel_metadata(self):
+        path="/home/defaultuser/.local/share/harbour-passfish/service-session"
+        scoped=b.hashlib.sha256(path.encode()).hexdigest()
+        entries=["123 I--Q--- 1 perm 3f010000 1000 1000 user keyring:ProtonPassCLI@cli-local-key:"+scoped+": 43"]
+        self.assertEqual(b.keyring_metadata(entries,path),{"scoped":1,"legacy":0,"other":0})
+
+    def test_native_backup_requires_open_gate(self):
+        from unittest.mock import Mock
+        conn=Mock()
+        with patch.object(b,"GATE",b.AccessGate()), patch.object(b.subprocess,"run") as run:
+            b.native_key_operation(conn,"native-key-backup")
+            run.assert_not_called()
+            self.assertIn(b"unlock Passfish",conn.sendall.call_args.args[0])
+
+    def test_native_restore_keeps_gate_closed(self):
+        from unittest.mock import Mock
+        gate=b.AccessGate()
+        gate.open()
+        conn=Mock()
+        with patch.object(b,"GATE",gate), patch.object(b,"KEYBOARD_ENABLED",True), patch.object(b.subprocess,"run") as run:
+            run.return_value=Mock(returncode=0,stdout=b"PASS native Proton key restored\n",stderr=b"")
+            b.native_key_operation(conn,"native-key-restore")
+            self.assertFalse(gate.allowed())
+            self.assertFalse(b.KEYBOARD_ENABLED)
+            self.assertEqual(run.call_args.kwargs["input"],b"restore\n")
+            self.assertEqual(run.call_args.args[0],[b.APP,"--native-proton-key-helper"])
+            self.assertEqual(conn.sendall.call_args.args[0],b"PASS native Proton key restored\r\n")
+
+    def test_native_restore_no_unexpected_output(self):
+        from unittest.mock import Mock
+        conn=Mock()
+        with patch.object(b,"GATE",b.AccessGate()), patch.object(b.subprocess,"run") as run:
+            run.return_value=Mock(returncode=1,stdout=b"ARBITRARY_SENSITIVE_DATA",stderr=b"UNEXPECTED_DATA")
+            b.native_key_operation(conn,"native-key-restore")
+            self.assertEqual(conn.sendall.call_args.args[0],b"FAIL native Proton key operation\r\n")
+
+    def test_login_logout_invalidate_native_marker(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(b,"SESSION",pathlib.Path(tmp)), \
+             patch.object(b,"GATE",b.AccessGate()):
+            marker=b.SESSION/b.NATIVE_MARKER
+            for kind in ("login","logout"):
+                marker.write_bytes(b"dummy marker")
+                self.assertIsNone(b.auth_begin(kind))
+                self.assertFalse(marker.exists())
+
     def test_operations_allowlisted(self):
         self.assertEqual(b.operation({"kind":"vaults"}), ["vault","list","--output","json"])
         for req in ({"kind":"export"}, {"kind":"items","share":"--help"},
