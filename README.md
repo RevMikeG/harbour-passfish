@@ -419,3 +419,10 @@ Forget the backup (disables the marker before deletion):
     harbour-passfish --service-native-key-forget
 
 No automatic restoration or plaintext fallback is implemented.
+
+0.8.0-3 corrects the Proton session directory: the configured parent is
+`service-session`, and CLI data and the session-specific keyring name
+are based on its private `.session` subdirectory. Both directory layers
+are checked; the non-secret restore marker remains in the parent, where
+login/logout invalidation already operates. No credential format or
+authentication policy is changed.

@@ -44,6 +44,15 @@ class BackendTests(unittest.TestCase):
         entries=["123 I--Q--- 1 perm 3f010000 1000 1000 user keyring:ProtonPassCLI@cli-local-key:"+scoped+": 43"]
         self.assertEqual(b.keyring_metadata(entries,path),{"scoped":1,"legacy":0,"other":0})
 
+    def test_metadata_uses_cli_session_subdirectory(self):
+        from unittest.mock import Mock, mock_open
+        conn=Mock()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(b,"SESSION",pathlib.Path(tmp)), \
+             patch("builtins.open",mock_open(read_data="")), \
+             patch.object(b,"keyring_metadata",return_value={"scoped":0,"legacy":0,"other":0}) as metadata:
+            b.service_diagnostic(conn,"keyring-check")
+            self.assertEqual(metadata.call_args.args[1],str(pathlib.Path(tmp)/".session"))
+
     def test_native_backup_requires_open_gate(self):
         from unittest.mock import Mock
         conn=Mock()

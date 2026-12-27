@@ -140,9 +140,14 @@ int nativeKeyMain(int argc,char *argv[]) {
         std::puts("PASS native Proton key backup removed");
         return 0;
     }
-    if(!ownerFile(QFile::encodeName(dir+QStringLiteral("/session.json")),false))
+    // PROTON_PASS_SESSION_DIR selects the parent; Proton appends .session
+    // and derives the scoped key name from that canonical subdirectory.
+    const QString cliDir=dir+QStringLiteral("/.session");
+    if(!ownerFile(QFile::encodeName(cliDir),true))
+        return failure("unsafe or missing CLI session directory");
+    if(!ownerFile(QFile::encodeName(cliDir+QStringLiteral("/session.json")),false))
         return failure("no existing Proton session");
-    const QString canonical=QFileInfo(dir).canonicalFilePath();
+    const QString canonical=QFileInfo(cliDir).canonicalFilePath();
     if(canonical.isEmpty()) return failure("session path");
     const QByteArray scoped="cli-local-key:"+QCryptographicHash::hash(canonical.toUtf8(),QCryptographicHash::Sha256).toHex();
     const QByteArray names[2]={"keyring:ProtonPassCLI@"+scoped,

@@ -1,6 +1,6 @@
 Name: harbour-passfish
 Version: 0.8.0
-Release: 2
+Release: 3
 Summary: Unofficial Proton Pass vault browser for Sailfish OS
 License: GPL-3.0-or-later
 URL: https://github.com/RevMikeG/harbour-passfish

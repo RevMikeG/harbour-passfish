@@ -983,7 +983,7 @@ def service_diagnostic(conn, kind):
     if kind == "keyring-check":
         try:
             with open("/proc/keys", encoding="utf-8", errors="replace") as stream:
-                data = keyring_metadata(stream, str(SESSION.resolve()))
+                data = keyring_metadata(stream, str((SESSION / ".session").resolve()))
             message = ("Proton kernel key metadata: scoped=%d legacy=%d other=%d"
                        % (data["scoped"], data["legacy"], data["other"]))
         except (OSError, ValueError):
