@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
 import cli_install
+from quick_access import QuickAccess
 
 UID = os.getuid()
 APP = "/usr/bin/harbour-passfish"
@@ -310,6 +311,7 @@ class AccessGate:
         del self.recent[20:]
 
 GATE = AccessGate()
+QUICK = QuickAccess()
 KEYBOARD_ENABLED = False
 KEYBOARD_LAST_ATTEMPT = -1000000.0
 KEYBOARD_FIELDS = frozenset(("username","email","password","totp"))
@@ -380,6 +382,7 @@ def auth_begin(kind):
         GATE.close()
         return "Install the verified Proton Pass CLI in Settings first."
     if kind in ("login","logout"):
+        QUICK.clear()
         KEYBOARD_ENABLED = False
     GATE.close()
     # Never run a login/unlock/create-lock command that could cause CLI to
@@ -581,6 +584,8 @@ def terminal(conn, kind):
                 code = 1
             conn.sendall(("\r\n[Passfish backend: command exit %d]\r\n" % code).encode())
     finally:
+        if quick_credential is not None:
+            quick_credential[:] = b"\x00" * len(quick_credential)
         os.close(master)
         if status is None:
             try:
@@ -671,6 +676,7 @@ def gui_terminal(conn, kind):
     diagnostic = b""
     challenged = submitted = False
     awaiting = None
+    quick_credential = None
     try:
         # Ensure nothing typed through the graphical path is echoed by the PTY.
         attrs = termios.tcgetattr(master)
@@ -686,6 +692,8 @@ def gui_terminal(conn, kind):
                 data = auth_input(req, awaiting)
                 if action == "unlock" and awaiting == "lock-code":
                     submitted = True
+                    if QUICK.configured():
+                        quick_credential = bytearray(data[:-1])
                 awaiting = None
                 while data:
                     count = os.write(master, data)
@@ -725,6 +733,11 @@ def gui_terminal(conn, kind):
             time.sleep(0.05)
         code = os.waitstatus_to_exitcode(status) if status is not None else -1
         ok, error = auth_finish(action, code, challenged, submitted, diagnostic)
+        if action == "unlock" and QUICK.configured():
+            if ok and quick_credential:
+                QUICK.reactivate(bytes(quick_credential))
+            elif not ok:
+                QUICK.clear()
         native_ui_done(conn,ok,error)
     except (ValueError, OSError, UnicodeError):
         pass
@@ -742,6 +755,51 @@ def gui_terminal(conn, kind):
                 os.waitpid(pid, 0)
             except ChildProcessError:
                 pass
+
+def quick_operation(conn, req):
+    """Authorized app-only PIN requests; never log input or cached credentials."""
+    kind = req.get("kind")
+    if kind == "quick-status" and set(req) == {"kind"}:
+        respond(conn, {"ok": True, "data": {"configured": QUICK.configured(), "available": QUICK.enabled()}})
+        return
+    if kind == "quick-disable" and set(req) == {"kind"}:
+        QUICK.clear()
+        respond(conn, {"ok": True})
+        return
+    if kind == "quick-setup" and set(req) == {"kind", "pin", "code"}:
+        pin, code = req.get("pin"), req.get("code")
+        if not isinstance(pin, str) or not re.fullmatch(r"[0-9]{6}", pin) or not isinstance(code, str):
+            respond(conn, {"ok": False, "error": "Enter a six-digit PIN and your session lock code."})
+            return
+        if not code or len(code.encode("utf-8")) > 1024 or any(ord(ch) < 32 or ord(ch) == 127 for ch in code):
+            respond(conn, {"ok": False, "error": "Invalid session lock code."})
+            return
+        ok, error = keyboard_unlock(code)
+        if not ok:
+            QUICK.clear()
+            respond(conn, {"ok": False, "error": error or "Session unlock failed."})
+            return
+        QUICK.enroll(pin.encode("ascii"), code.encode("utf-8"))
+        respond(conn, {"ok": True})
+        return
+    if kind == "quick-unlock" and set(req) == {"kind", "pin"}:
+        pin = req.get("pin")
+        if not isinstance(pin, str) or not re.fullmatch(r"[0-9]{6}", pin):
+            respond(conn, {"ok": False, "error": "Enter a six-digit PIN."})
+            return
+        credential = QUICK.unlock(pin.encode("ascii"))
+        if credential is None:
+            respond(conn, {"ok": False, "error": "PIN incorrect or quick access expired; use the session lock code."})
+            return
+        try:
+            ok, error = keyboard_unlock(credential.decode("utf-8"))
+            if not ok:
+                QUICK.clear()
+            respond(conn, {"ok": ok, "error": error if not ok else None})
+        finally:
+            credential[:] = b"\\x00" * len(credential)
+        return
+    respond(conn, {"ok": False, "error": "Invalid quick access request."})
 
 def keyboard_reply(conn, data=None, error=None):
     if error:
@@ -1216,9 +1274,14 @@ def main():
         server.bind(str(SOCKET))
         os.chmod(SOCKET, 0o600)
         server.listen(4)
+        server.settimeout(1)
         try:
             while True:
-                conn, _ = server.accept()
+                QUICK.enabled()  # Wipe an expired cached credential while idle.
+                try:
+                    conn, _ = server.accept()
+                except socket.timeout:
+                    continue
                 with conn:
                     conn.settimeout(5)
                     try:
@@ -1226,7 +1289,9 @@ def main():
                             respond(conn, {"ok": False, "error": "Unauthorized backend client."})
                             continue
                         req = request(conn)
-                        if isinstance(req.get("kind"),str) and req["kind"].startswith("kbd-"):
+                        if isinstance(req.get("kind"),str) and req["kind"].startswith("quick-"):
+                            quick_operation(conn,req)
+                        elif isinstance(req.get("kind"),str) and req["kind"].startswith("kbd-"):
                             keyboard_operation(conn,req)
                         elif set(req) == {"kind"} and req["kind"] == "gui-cli-install":
                             gui_install_cli(conn)
