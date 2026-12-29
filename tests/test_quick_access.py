@@ -30,6 +30,9 @@ class QuickAccessTests(unittest.TestCase):
         self.clock.now = 100 + 8 * 60 * 60
         self.assertIsNone(self.gate.unlock(b"123456"))
         self.assertFalse(self.gate.enabled())
+        self.assertTrue(self.gate.configured())
+        self.gate.reactivate(b"verified-session-lock")
+        self.assertEqual(self.gate.unlock(b"123456"), b"verified-session-lock")
 
     def test_five_failures_disable(self):
         for _ in range(5):
