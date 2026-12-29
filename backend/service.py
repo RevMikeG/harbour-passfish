@@ -797,7 +797,7 @@ def quick_operation(conn, req):
                 QUICK.clear()
             respond(conn, {"ok": ok, "error": error if not ok else None})
         finally:
-            credential[:] = b"\\x00" * len(credential)
+            credential[:] = b"\x00" * len(credential)
         return
     respond(conn, {"ok": False, "error": "Invalid quick access request."})
 
