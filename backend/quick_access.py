@@ -23,10 +23,26 @@ class QuickAccess:
         self._deadline = None
         self._failures = 0
 
-    def clear(self):
+    def _clear_credential(self):
         if self._secret is not None:
             self._secret[:] = b"\x00" * len(self._secret)
-        self._secret = self._salt = self._verifier = self._deadline = None
+        self._secret = self._deadline = None
+
+    def clear(self):
+        self._clear_credential()
+        self._salt = self._verifier = None
+        self._failures = 0
+
+    def configured(self):
+        return self._verifier is not None
+
+    def reactivate(self, verified_credential):
+        # Only call after the full credential has been successfully verified.
+        if not self.configured() or not isinstance(verified_credential, bytes) or not verified_credential:
+            raise ValueError("Full authentication required")
+        self._clear_credential()
+        self._secret = bytearray(verified_credential)
+        self._deadline = self._clock() + self.WINDOW_SECONDS
         self._failures = 0
 
     @staticmethod
@@ -37,7 +53,7 @@ class QuickAccess:
         if self._deadline is None:
             return False
         if self._clock() >= self._deadline:
-            self.clear()
+            self._clear_credential()
             return False
         return True
 
