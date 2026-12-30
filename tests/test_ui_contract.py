@@ -33,3 +33,9 @@ class UIContract(unittest.TestCase):
         version=re.search(r'^Version:\s*(\S+)',(ROOT/"rpm/harbour-passfish.spec").read_text(),re.M)[1]
         release=re.search(r"^Release:\s*(\S+)",(ROOT/"rpm/harbour-passfish.spec").read_text(),re.M)[1]
         self.assertIn('"'+version+"-"+release+'"',(ROOT/"src/version.h").read_text())
+
+    def test_installed_backend_includes_quick_access(self):
+        project = (ROOT / "harbour-passfish.pro").read_text()
+        installed = re.search(r"^backendfiles\.files\s*=\s*(.+)$", project, re.M)
+        self.assertIsNotNone(installed)
+        self.assertIn("backend/quick_access.py", installed.group(1).split())
