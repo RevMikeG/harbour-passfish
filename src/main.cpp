@@ -152,7 +152,7 @@ public:
         // Best-effort immediate protection; foreground also waits for protection.
         QLocalSocket *sock=new QLocalSocket(this);
         connect(sock,&QLocalSocket::connected,sock,[sock](){
-            sock->write("{\\"kind\\":\\"quick-protect\\"}\\n");
+            sock->write(QJsonDocument(QJsonObject{{"kind","quick-protect"}}).toJson(QJsonDocument::Compact) + '\n');
             sock->flush();
             sock->disconnectFromServer();
         });
