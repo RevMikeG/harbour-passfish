@@ -312,6 +312,7 @@ class AccessGate:
 
 GATE = AccessGate()
 QUICK = QuickAccess()
+QUICK_OWNER_PID = None
 KEYBOARD_ENABLED = False
 KEYBOARD_LAST_ATTEMPT = -1000000.0
 KEYBOARD_FIELDS = frozenset(("username","email","password","totp"))
@@ -756,13 +757,20 @@ def gui_terminal(conn, kind):
             except ChildProcessError:
                 pass
 
-def quick_operation(conn, req):
+def quick_operation(conn, req, peer_pid=None):
     """Authorized app-only PIN requests; never log input or cached credentials."""
+    global QUICK_OWNER_PID
     kind = req.get("kind")
     if kind == "quick-status" and set(req) == {"kind"}:
         respond(conn, {"ok": True, "data": {"configured": QUICK.configured(), "available": QUICK.enabled()}})
         return
+    if kind == "quick-protect" and set(req) == {"kind"}:
+        if QUICK.configured():
+            GATE.close()
+        respond(conn, {"ok": True})
+        return
     if kind == "quick-disable" and set(req) == {"kind"}:
+        QUICK_OWNER_PID = None
         QUICK.clear()
         respond(conn, {"ok": True})
         return
@@ -780,6 +788,7 @@ def quick_operation(conn, req):
             respond(conn, {"ok": False, "error": error or "Session unlock failed."})
             return
         QUICK.enroll(pin.encode("ascii"), code.encode("utf-8"))
+        QUICK_OWNER_PID = peer_pid
         respond(conn, {"ok": True})
         return
     if kind == "quick-unlock" and set(req) == {"kind", "pin"}:
@@ -793,8 +802,10 @@ def quick_operation(conn, req):
             return
         try:
             ok, error = keyboard_unlock(credential.decode("utf-8"))
-            if not ok:
+            if not ok and error != "Please wait before trying again.":
                 QUICK.clear()
+            if ok:
+                QUICK_OWNER_PID = peer_pid
             respond(conn, {"ok": ok, "error": error if not ok else None})
         finally:
             credential[:] = b"\x00" * len(credential)
@@ -1147,7 +1158,9 @@ def native_ui_status():
             "unlocked":GATE.allowed(),
             "has_session":(SESSION / ".session" / "session.json").is_file(),
             "keyboard_enabled":KEYBOARD_ENABLED,
-            "cli_available":verified_cli()}
+            "cli_available":verified_cli(),
+            "quick_configured": QUICK.configured(),
+            "quick_available": QUICK.enabled()}
 
 def native_key_action(action):
     global KEYBOARD_ENABLED, NATIVE_KEY_READY
@@ -1290,12 +1303,16 @@ def main():
                             continue
                         req = request(conn)
                         if isinstance(req.get("kind"),str) and req["kind"].startswith("quick-"):
-                            quick_operation(conn,req)
+                            peer_pid, _, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+                            quick_operation(conn,req,peer_pid)
                         elif isinstance(req.get("kind"),str) and req["kind"].startswith("kbd-"):
                             keyboard_operation(conn,req)
                         elif set(req) == {"kind"} and req["kind"] == "gui-cli-install":
                             gui_install_cli(conn)
                         elif set(req) == {"kind"} and req["kind"] == "native-status-ui":
+                            peer_pid, _, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+                            if QUICK.configured() and peer_pid != QUICK_OWNER_PID:
+                                GATE.close()
                             respond(conn,{"ok":True,"data":native_ui_status()})
                         elif set(req) == {"kind"} and req["kind"] in ("gui-native-backup","gui-native-forget"):
                             native_ui_operation(conn,req["kind"])
