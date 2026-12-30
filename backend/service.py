@@ -74,6 +74,20 @@ def authorized(conn):
     except OSError:
         return False
 
+def peer_identity(conn):
+    """Identify a live peer across PID reuse; fail closed on missing process data."""
+    try:
+        pid, uid, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+        if uid != UID or pid <= 0:
+            return None
+        stat_text = Path("/proc/%d/stat" % pid).read_text(encoding="ascii")
+        tail = stat_text.rsplit(")", 1)[1].split()
+        start_time = int(tail[19])
+        return (pid, start_time) if start_time > 0 else None
+    except (OSError, ValueError, IndexError, UnicodeError):
+        return None
+
+
 def request(conn):
     data = bytearray()
     while len(data) < MAX_REQUEST:
@@ -312,7 +326,7 @@ class AccessGate:
 
 GATE = AccessGate()
 QUICK = QuickAccess()
-QUICK_OWNER_PID = None
+QUICK_OWNER_ID = None
 KEYBOARD_ENABLED = False
 KEYBOARD_LAST_ATTEMPT = -1000000.0
 KEYBOARD_FIELDS = frozenset(("username","email","password","totp"))
@@ -653,7 +667,7 @@ def auth_input(req, awaiting):
     return data + b"\n"
 
 def gui_terminal(conn, kind):
-    global QUICK_OWNER_PID
+    global QUICK_OWNER_ID
     secure_directory(SESSION)
     action = kind[4:]
     if not verified_cli():
@@ -738,7 +752,9 @@ def gui_terminal(conn, kind):
         if action == "unlock" and QUICK.configured():
             if ok and quick_credential:
                 QUICK.reactivate(bytes(quick_credential))
-                QUICK_OWNER_PID, _, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+                QUICK_OWNER_ID = peer_identity(conn)
+                if QUICK_OWNER_ID is None:
+                    QUICK.clear()
             elif not ok:
                 QUICK.clear()
         native_ui_done(conn,ok,error)
@@ -761,13 +777,13 @@ def gui_terminal(conn, kind):
 
 def quick_protect_new_process(peer_pid):
     # Do not inherit an unlocked UI gate across a newly launched app process.
-    if QUICK.configured() and peer_pid != QUICK_OWNER_PID:
+    if QUICK.configured() and peer_pid != QUICK_OWNER_ID:
         GATE.close()
 
 
 def quick_operation(conn, req, peer_pid=None):
     """Authorized app-only PIN requests; never log input or cached credentials."""
-    global QUICK_OWNER_PID
+    global QUICK_OWNER_ID
     kind = req.get("kind")
     if kind == "quick-status" and set(req) == {"kind"}:
         respond(conn, {"ok": True, "data": {"configured": QUICK.configured(), "available": QUICK.enabled()}})
@@ -778,7 +794,7 @@ def quick_operation(conn, req, peer_pid=None):
         respond(conn, {"ok": True})
         return
     if kind == "quick-disable" and set(req) == {"kind"}:
-        QUICK_OWNER_PID = None
+        QUICK_OWNER_ID = None
         QUICK.clear()
         respond(conn, {"ok": True})
         return
@@ -796,7 +812,7 @@ def quick_operation(conn, req, peer_pid=None):
             respond(conn, {"ok": False, "error": error or "Session unlock failed."})
             return
         QUICK.enroll(pin.encode("ascii"), code.encode("utf-8"))
-        QUICK_OWNER_PID = peer_pid
+        QUICK_OWNER_ID = peer_pid
         respond(conn, {"ok": True})
         return
     if kind == "quick-unlock" and set(req) == {"kind", "pin"}:
@@ -813,7 +829,7 @@ def quick_operation(conn, req, peer_pid=None):
             if not ok and error != "Please wait before trying again.":
                 QUICK.clear()
             if ok:
-                QUICK_OWNER_PID = peer_pid
+                QUICK_OWNER_ID = peer_pid
             respond(conn, {"ok": ok, "error": error if not ok else None})
         finally:
             credential[:] = b"\x00" * len(credential)
@@ -1311,15 +1327,20 @@ def main():
                             continue
                         req = request(conn)
                         if isinstance(req.get("kind"),str) and req["kind"].startswith("quick-"):
-                            peer_pid, _, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-                            quick_operation(conn,req,peer_pid)
+                            identity = peer_identity(conn)
+                            if identity is None:
+                                QUICK.clear()
+                                GATE.close()
+                                respond(conn, {"ok":False,"error":"Cannot verify the app session."})
+                            else:
+                                quick_operation(conn,req,identity)
                         elif isinstance(req.get("kind"),str) and req["kind"].startswith("kbd-"):
                             keyboard_operation(conn,req)
                         elif set(req) == {"kind"} and req["kind"] == "gui-cli-install":
                             gui_install_cli(conn)
                         elif set(req) == {"kind"} and req["kind"] == "native-status-ui":
-                            peer_pid, _, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-                            quick_protect_new_process(peer_pid)
+                            identity = peer_identity(conn)
+                            quick_protect_new_process(identity)
                             respond(conn,{"ok":True,"data":native_ui_status()})
                         elif set(req) == {"kind"} and req["kind"] in ("gui-native-backup","gui-native-forget"):
                             native_ui_operation(conn,req["kind"])
