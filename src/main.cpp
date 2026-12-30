@@ -64,6 +64,8 @@ class PassBackend : public QObject {
     Q_PROPERTY(bool nativeWaiting READ nativeWaiting NOTIFY changed)
     Q_PROPERTY(bool nativeSaved READ nativeSaved NOTIFY changed)
     Q_PROPERTY(bool nativeReady READ nativeReady NOTIFY changed)
+    Q_PROPERTY(bool quickConfigured READ quickConfigured NOTIFY changed)
+    Q_PROPERTY(bool quickAvailable READ quickAvailable NOTIFY changed)
     Q_PROPERTY(bool sessionUnlocked READ sessionUnlocked NOTIFY changed)
     Q_PROPERTY(bool hasSession READ hasSession NOTIFY changed)
     Q_PROPERTY(bool statusKnown READ statusKnown NOTIFY changed)
@@ -122,6 +124,8 @@ public:
     bool nativeWaiting() const { return waitingNative; }
     bool nativeSaved() const { return savedNative; }
     bool nativeReady() const { return readyNative; }
+    bool quickConfigured() const { return quickConfigured_; }
+    bool quickAvailable() const { return quickAvailable_; }
     bool sessionUnlocked() const { return unlockedSession; }
     bool hasSession() const { return existingSession; }
     bool statusKnown() const { return knowStatus; }
@@ -133,6 +137,29 @@ public:
     Q_INVOKABLE void forgetSession() { startAuth("gui-native-forget"); }
     Q_INVOKABLE void checkSession() { if(!busy()) { statusPending=true; resume(); } }
 
+    Q_INVOKABLE void configureQuick(const QString &pin,const QString &code) {
+        if(busy() || !unlockedSession || pin.size()!=6 || code.isEmpty()) return;
+        run("quick-setup", QJsonObject{{"pin",pin},{"code",code}});
+    }
+    Q_INVOKABLE void unlockQuick(const QString &pin) {
+        if(busy() || !quickAvailable_ || pin.size()!=6) return;
+        run("quick-unlock", QJsonObject{{"pin",pin}});
+    }
+    Q_INVOKABLE void disableQuick() { if(!busy()) run("quick-disable"); }
+    void backgrounded() {
+        if(!quickConfigured_) return;
+        needsQuickProtection=true;
+        // Best-effort immediate protection; foreground also waits for protection.
+        QLocalSocket *sock=new QLocalSocket(this);
+        connect(sock,&QLocalSocket::connected,sock,[sock](){
+            sock->write("{\\"kind\\":\\"quick-protect\\"}\\n");
+            sock->flush();
+            sock->disconnectFromServer();
+        });
+        connect(sock,&QLocalSocket::disconnected,sock,&QObject::deleteLater);
+        connect(sock,static_cast<void (QLocalSocket::*)(QLocalSocket::LocalSocketError)>(&QLocalSocket::error),sock,[sock](QLocalSocket::LocalSocketError){ sock->deleteLater(); });
+        sock->connectToServer(socketPath());
+    }
     Q_INVOKABLE void signIn() { startAuth("gui-login"); }
     Q_INVOKABLE void unlock() { startAuth("gui-unlock"); }
     Q_INVOKABLE void createLock() { startAuth("gui-create-lock"); }
@@ -158,6 +185,9 @@ public:
         bytes.fill(0); bytes.clear(); prompt.clear(); authMsg="Waiting for Proton Pass…"; emit changed();
     }
     void resume() {
+        if(needsQuickProtection && quickConfigured_ && !busy() && QGuiApplication::applicationState()==Qt::ApplicationActive) {
+            needsQuickProtection=false; unlockedSession=false; statusPending=true; run("quick-protect"); return;
+        }
         if(clipboardDeadline && QDateTime::currentMSecsSinceEpoch()>=clipboardDeadline) clearClipboard();
         if(!busy() && (refreshPending || statusPending) &&
            QGuiApplication::applicationState()==Qt::ApplicationActive) {
@@ -342,6 +372,7 @@ private:
     bool refreshPending=true,statusPending=true;
     bool waitingNative=false,savedNative=false,readyNative=false,unlockedSession=false;
     bool existingSession=false,knowStatus=false,enabledKeyboard=false,availableCli=false;
+    bool quickConfigured_=false,quickAvailable_=false,needsQuickProtection=false;
 
     void applyStatus(const QJsonObject &status) {
         if(!status.value("saved").isBool() || !status.value("ready").isBool() ||
@@ -353,6 +384,8 @@ private:
         existingSession=status.value("has_session").toBool();
         enabledKeyboard=status.value("keyboard_enabled").toBool();
         availableCli=status.value("cli_available").toBool();
+        quickConfigured_=status.value("quick_configured").toBool();
+        quickAvailable_=status.value("quick_available").toBool();
         knowStatus=true;
     }
 
@@ -488,6 +521,8 @@ private:
             msg="Return to Passfish and refresh."; emit changed(); return;
         }
         QJsonObject req{{"kind",kind}};
+        if(kind=="quick-setup") { req.insert("pin",fields.value("pin")); req.insert("code",fields.value("code")); }
+        if(kind=="quick-unlock") req.insert("pin",fields.value("pin"));
         if(kind=="items" || kind=="detail" || kind=="reveal" || kind=="reveal-note" || kind=="totp" || isMutation(kind)) req.insert("share",selectedShare);
         if(kind=="detail" || kind=="reveal" || kind=="reveal-note" || kind=="totp" || kind=="edit-login" || kind=="trash-login") req.insert("item",selectedItem);
         if(kind=="create-login" || kind=="create-note" || kind=="create-alias" || kind=="edit-login" || kind=="generate") req.insert("fields",fields);
@@ -522,6 +557,12 @@ private:
             const QJsonObject envelope=doc.object();
             if(!envelope.value("ok").toBool()){
                 unlockedSession=false; idle.stop(); clearClipboard(); suspend(); msg=envelope.value("error").toString("Backend request failed."); emit changed(); return;
+            }
+            if(kind=="quick-setup" || kind=="quick-unlock" || kind=="quick-disable" || kind=="quick-protect") {
+                if(kind=="quick-unlock" || kind=="quick-setup") { unlockedSession=true; needsQuickProtection=false; refreshPending=true; }
+                if(kind=="quick-disable") { quickConfigured_=false; quickAvailable_=false; needsQuickProtection=false; }
+                statusPending=true; msg=kind=="quick-setup" ? "Quick access enabled for this session." : QString();
+                emit changed(); resume(); return;
             }
             if(kind=="native-status-ui"){
                 applyStatus(envelope.value("data").toObject());
@@ -824,7 +865,7 @@ int main(int argc,char *argv[]) {
     QScopedPointer<QQuickView> view(SailfishApp::createView());
     PassBackend backend;
     QObject::connect(app.data(),&QGuiApplication::applicationStateChanged,&backend,
-                     [&backend](Qt::ApplicationState state){ if(state!=Qt::ApplicationActive) backend.suspend(); else backend.resume(); });
+                     [&backend](Qt::ApplicationState state){ if(state!=Qt::ApplicationActive) { backend.suspend(); backend.backgrounded(); } else backend.resume(); });
     view->rootContext()->setContextProperty("passBackend",&backend);
     view->setSource(SailfishApp::pathTo("qml/harbour-passfish.qml"));
     view->show();
