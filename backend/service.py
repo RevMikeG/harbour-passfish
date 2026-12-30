@@ -19,11 +19,14 @@ import socket
 import sqlite3
 import stat
 import struct
+import sys
 import subprocess
 import termios
 import time
 from pathlib import Path
 from urllib.parse import urlsplit, parse_qs
+# In isolated mode, explicitly load only modules from the installed backend directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cli_install
 from quick_access import QuickAccess
 
