@@ -19,6 +19,9 @@ class QuickProtocolTests(unittest.TestCase):
         self.gate.ITERATIONS = 10
         self.responses = []
         self.old = service.QUICK
+        self.old_owner = service.QUICK_OWNER_PID
+        service.QUICK_OWNER_PID = None
+        self.addCleanup(setattr, service, "QUICK_OWNER_PID", self.old_owner)
         service.QUICK = self.gate
         self.addCleanup(setattr, service, "QUICK", self.old)
         self.p1 = patch.object(service, "respond", side_effect=lambda conn, obj: self.responses.append(obj))
@@ -41,6 +44,19 @@ class QuickProtocolTests(unittest.TestCase):
         self.assertFalse(self.call({"kind":"quick-unlock", "pin":"123456"})["ok"])
         self.assertTrue(self.call({"kind":"quick-status"})["data"]["configured"])
         self.assertFalse(self.call({"kind":"quick-status"})["data"]["available"])
+
+    def test_reopened_process_and_background_close_gate(self):
+        self.gate.enroll(b"123456", b"real-session-code")
+        service.QUICK_OWNER_PID = 101
+        service.GATE.open()
+        service.quick_protect_new_process(101)
+        self.assertTrue(service.GATE.allowed())
+        service.quick_protect_new_process(102)
+        self.assertFalse(service.GATE.allowed())
+        service.GATE.open()
+        self.assertTrue(self.call({"kind":"quick-protect"})["ok"])
+        self.assertFalse(service.GATE.allowed())
+        self.assertTrue(self.gate.enabled())
 
     def test_wrong_primary_never_enables_pin(self):
         self.assertFalse(self.call({"kind":"quick-setup", "pin":"123456", "code":"wrong"})["ok"])
