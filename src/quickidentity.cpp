@@ -42,8 +42,41 @@ bool trustedUnitFile() {
     const QByteArray data = file.readAll();
     return file.error() == QFileDevice::NoError && data == QByteArray(unitExpected, sizeof(unitExpected) - 1);
 }
-QVariant property(const QDBusConnection &bus, const QString &path, const QString &interface, const QString &name) {
-    QDBusMessage req = QDBusMessage::createMethodCall("org.freedesktop.systemd1", path,
+QString trustedManagerOwner(const QDBusConnection &bus) {
+    QDBusMessage request = QDBusMessage::createMethodCall(
+        "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetNameOwner");
+    request << QStringLiteral("org.freedesktop.systemd1");
+    QDBusMessage response = bus.call(request, QDBus::Block, 2000);
+    if (response.type() != QDBusMessage::ReplyMessage || response.arguments().size() != 1) return QString();
+    const QString owner = response.arguments().at(0).toString();
+    if (!owner.startsWith(QLatin1Char(':'))) return QString();
+    request = QDBusMessage::createMethodCall(
+        "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetConnectionUnixProcessID");
+    request << owner;
+    response = bus.call(request, QDBus::Block, 2000);
+    if (response.type() != QDBusMessage::ReplyMessage || response.arguments().size() != 1) return QString();
+    const uint pid = response.arguments().at(0).toUInt();
+    if (!pid) return QString();
+    request = QDBusMessage::createMethodCall(
+        "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetConnectionUnixUser");
+    request << owner;
+    response = bus.call(request, QDBus::Block, 2000);
+    if (response.type() != QDBusMessage::ReplyMessage || response.arguments().size() != 1 ||
+        response.arguments().at(0).toUInt() != getuid()) return QString();
+    const QByteArray proc = QByteArray("/proc/") + QByteArray::number(pid) + "/exe";
+    struct stat running;
+    if (::stat(proc.constData(), &running) != 0) return QString();
+    const char *const candidates[] = {"/usr/lib/systemd/systemd", "/usr/bin/systemd", "/lib/systemd/systemd"};
+    for (const char *candidate : candidates) {
+        struct stat installed;
+        if (::stat(candidate, &installed) == 0 && S_ISREG(installed.st_mode) && installed.st_uid == 0 &&
+            !(installed.st_mode & 0022) && installed.st_dev == running.st_dev && installed.st_ino == running.st_ino)
+            return owner;
+    }
+    return QString();
+}
+QVariant property(const QDBusConnection &bus, const QString &owner, const QString &path, const QString &interface, const QString &name) {
+    QDBusMessage req = QDBusMessage::createMethodCall(owner, path,
                                                       "org.freedesktop.DBus.Properties", "Get");
     req << interface << name;
     const QDBusMessage response = bus.call(req, QDBus::Block, 2000);
@@ -59,7 +92,9 @@ bool passfishTrustedQuickService(QLocalSocket *socket) {
         len != sizeof(peer) || peer.uid != getuid() || peer.pid <= 0) return false;
     QDBusConnection bus = QDBusConnection::sessionBus();
     if (!bus.isConnected()) return false;
-    QDBusMessage req = QDBusMessage::createMethodCall("org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+    const QString owner = trustedManagerOwner(bus);
+    if (owner.isEmpty()) return false;
+    QDBusMessage req = QDBusMessage::createMethodCall(owner, "/org/freedesktop/systemd1",
                                                       "org.freedesktop.systemd1.Manager", "GetUnit");
     req << QStringLiteral("passfish-backend.service");
     const QDBusMessage response = bus.call(req, QDBus::Block, 2000);
@@ -69,12 +104,12 @@ bool passfishTrustedQuickService(QLocalSocket *socket) {
     if (path.isEmpty()) return false;
     const QString unit = QStringLiteral("org.freedesktop.systemd1.Unit");
     const QString service = QStringLiteral("org.freedesktop.systemd1.Service");
-    const QVariant mainPid = property(bus, path, service, QStringLiteral("MainPID"));
-    const QVariant fragment = property(bus, path, unit, QStringLiteral("FragmentPath"));
-    const QVariant load = property(bus, path, unit, QStringLiteral("LoadState"));
-    const QVariant active = property(bus, path, unit, QStringLiteral("ActiveState"));
-    const QVariant reload = property(bus, path, unit, QStringLiteral("NeedDaemonReload"));
-    const QVariant dropins = property(bus, path, unit, QStringLiteral("DropInPaths"));
+    const QVariant mainPid = property(bus, owner, path, service, QStringLiteral("MainPID"));
+    const QVariant fragment = property(bus, owner, path, unit, QStringLiteral("FragmentPath"));
+    const QVariant load = property(bus, owner, path, unit, QStringLiteral("LoadState"));
+    const QVariant active = property(bus, owner, path, unit, QStringLiteral("ActiveState"));
+    const QVariant reload = property(bus, owner, path, unit, QStringLiteral("NeedDaemonReload"));
+    const QVariant dropins = property(bus, owner, path, unit, QStringLiteral("DropInPaths"));
     if (!mainPid.isValid() || !fragment.isValid() || !load.isValid() || !active.isValid() ||
         !reload.isValid() || !dropins.isValid()) return false;
     QStringList overrides;
