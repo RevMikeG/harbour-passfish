@@ -1,6 +1,6 @@
 Name: harbour-passfish
 Version: 1.0.0
-Release: 1
+Release: 2
 Summary: Unofficial Proton Pass client for Sailfish OS
 License: GPL-3.0-or-later
 URL: https://github.com/RevMikeG/harbour-passfish
