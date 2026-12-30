@@ -19,9 +19,9 @@ class QuickProtocolTests(unittest.TestCase):
         self.gate.ITERATIONS = 10
         self.responses = []
         self.old = service.QUICK
-        self.old_owner = service.QUICK_OWNER_PID
-        service.QUICK_OWNER_PID = None
-        self.addCleanup(setattr, service, "QUICK_OWNER_PID", self.old_owner)
+        self.old_owner = service.QUICK_OWNER_ID
+        service.QUICK_OWNER_ID = None
+        self.addCleanup(setattr, service, "QUICK_OWNER_ID", self.old_owner)
         service.QUICK = self.gate
         self.addCleanup(setattr, service, "QUICK", self.old)
         self.p1 = patch.object(service, "respond", side_effect=lambda conn, obj: self.responses.append(obj))
@@ -47,7 +47,7 @@ class QuickProtocolTests(unittest.TestCase):
 
     def test_reopened_process_and_background_close_gate(self):
         self.gate.enroll(b"123456", b"real-session-code")
-        service.QUICK_OWNER_PID = 101
+        service.QUICK_OWNER_ID = 101
         service.GATE.open()
         service.quick_protect_new_process(101)
         self.assertTrue(service.GATE.allowed())
