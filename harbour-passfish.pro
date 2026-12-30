@@ -3,8 +3,8 @@ TARGET = harbour-passfish
 QT += core gui qml quick network dbus
 CONFIG += sailfishapp c++11 link_pkgconfig
 PKGCONFIG += sailfishapp sailfishsecrets
-SOURCES += src/main.cpp src/nativekey.cpp
-HEADERS += src/keyboardcaller.h src/nativekey.h src/version.h
+SOURCES += src/main.cpp src/nativekey.cpp src/quickidentity.cpp
+HEADERS += src/keyboardcaller.h src/nativekey.h src/version.h src/quickidentity.h
 DISTFILES += src/secureprobe.cpp src/secureprobe.h backend/dev-probes.enabled
 contains(CONFIG, passfish_development_probes) {
     DEFINES += PASSFISH_DEVELOPMENT_PROBES
