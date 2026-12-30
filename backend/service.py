@@ -777,7 +777,7 @@ def gui_terminal(conn, kind):
 
 def quick_protect_new_process(peer_pid):
     # Do not inherit an unlocked UI gate across a newly launched app process.
-    if QUICK.configured() and peer_pid != QUICK_OWNER_ID:
+    if QUICK.configured() and (peer_pid is None or peer_pid != QUICK_OWNER_ID):
         GATE.close()
 
 
