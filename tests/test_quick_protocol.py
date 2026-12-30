@@ -47,11 +47,14 @@ class QuickProtocolTests(unittest.TestCase):
 
     def test_reopened_process_and_background_close_gate(self):
         self.gate.enroll(b"123456", b"real-session-code")
-        service.QUICK_OWNER_ID = 101
+        service.QUICK_OWNER_ID = (101, 42)
         service.GATE.open()
-        service.quick_protect_new_process(101)
+        service.quick_protect_new_process((101, 42))
         self.assertTrue(service.GATE.allowed())
-        service.quick_protect_new_process(102)
+        service.quick_protect_new_process((101, 43))
+        self.assertFalse(service.GATE.allowed())
+        service.GATE.open()
+        service.quick_protect_new_process(None)
         self.assertFalse(service.GATE.allowed())
         service.GATE.open()
         self.assertTrue(self.call({"kind":"quick-protect"})["ok"])
