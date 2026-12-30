@@ -25,6 +25,31 @@ Page {
                 enabled: !passBackend.busy
                 onClicked: passBackend.loadVaults()
             }
+            TextField {
+                id: quickPinInput
+                width: parent.width
+                visible: passBackend.statusKnown && passBackend.quickAvailable && !passBackend.sessionUnlocked && !passBackend.authBusy
+                label: "Six-digit PIN"
+                echoMode: TextInput.Password
+                inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                maximumLength: 6
+                onVisibleChanged: if (!visible) text = ""
+                Connections {
+                    target: Qt.application
+                    onStateChanged: if (Qt.application.state !== Qt.ApplicationActive) quickPinInput.text = ""
+                }
+            }
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: quickPinInput.visible
+                enabled: !passBackend.busy && quickPinInput.text.length === 6
+                text: "Unlock with PIN"
+                onClicked: {
+                    passBackend.unlockQuick(quickPinInput.text)
+                    quickPinInput.text = ""
+                    quickPinInput.focus = false
+                }
+            }
             Button {
                 anchors.horizontalCenter: parent.horizontalCenter
                 text: passBackend.nativeSaved && !passBackend.nativeReady
