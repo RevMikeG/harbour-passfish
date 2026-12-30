@@ -82,6 +82,68 @@ Page {
                 enabled: !passBackend.busy && passBackend.hasSession
                 onClicked: page.leaveFor(function() { passBackend.createLock() })
             }
+            SectionHeader { text: "Quick access" }
+            DetailItem {
+                label: "Six-digit PIN"
+                value: passBackend.quickConfigured ? (passBackend.quickAvailable ? "Available" : "Full session unlock required") : "Not configured"
+            }
+            Label {
+                x: Theme.horizontalPageMargin
+                width: parent.width - 2*Theme.horizontalPageMargin
+                wrapMode: Text.Wrap
+                color: Theme.secondaryColor
+                font.pixelSize: Theme.fontSizeSmall
+                text: "Quick access lasts eight hours after a full session unlock. After a backend restart, set it up again."
+            }
+            TextField {
+                id: quickCode
+                width: parent.width
+                visible: !passBackend.quickConfigured && passBackend.sessionUnlocked
+                label: "Existing session lock code"
+                echoMode: TextInput.Password
+                inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+            }
+            TextField {
+                id: quickPin
+                width: parent.width
+                visible: !passBackend.quickConfigured && passBackend.sessionUnlocked
+                label: "Six-digit PIN"
+                echoMode: TextInput.Password
+                inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                maximumLength: 6
+            }
+            TextField {
+                id: quickConfirm
+                width: parent.width
+                visible: !passBackend.quickConfigured && passBackend.sessionUnlocked
+                label: "Repeat PIN"
+                echoMode: TextInput.Password
+                inputMethodHints: Qt.ImhDigitsOnly | Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                maximumLength: 6
+            }
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: !passBackend.quickConfigured && passBackend.sessionUnlocked
+                enabled: !passBackend.busy && quickCode.text.length > 0 && quickPin.text.length === 6 && quickPin.text === quickConfirm.text
+                text: "Enable quick access"
+                onClicked: {
+                    passBackend.configureQuick(quickPin.text, quickCode.text)
+                    quickCode.text = ""; quickPin.text = ""; quickConfirm.text = ""
+                }
+            }
+            Button {
+                anchors.horizontalCenter: parent.horizontalCenter
+                visible: passBackend.quickConfigured
+                enabled: !passBackend.busy
+                text: "Disable quick access"
+                onClicked: passBackend.disableQuick()
+            }
+            Connections {
+                target: Qt.application
+                onStateChanged: if (Qt.application.state !== Qt.ApplicationActive) {
+                    quickCode.text = ""; quickPin.text = ""; quickConfirm.text = ""
+                }
+            }
             SectionHeader { text: "Keyboard" }
             DetailItem {
                 label: "Passfish keyboard access"
