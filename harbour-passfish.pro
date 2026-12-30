@@ -23,7 +23,7 @@ desktopfile.files = harbour-passfish.desktop
 INSTALLS += appqml desktopfile
 
 backendfiles.path = /usr/share/harbour-passfish/backend
-backendfiles.files = backend/service.py backend/cli_install.py
+backendfiles.files = backend/service.py backend/cli_install.py backend/quick_access.py
 backendunit.path = /usr/lib/systemd/user
 backendunit.files = backend/passfish-backend.service
 INSTALLS += backendfiles backendunit
