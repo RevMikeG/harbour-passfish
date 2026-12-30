@@ -38,6 +38,7 @@
 #endif
 #include "version.h"
 #include "nativekey.h"
+#include "quickidentity.h"
 #include <sys/stat.h>
 #include <sys/resource.h>
 
@@ -532,7 +533,12 @@ private:
         active=p; task=kind;
         if(kind!="native-status-ui") msg="Contacting Passfish backend…";
         emit changed();
-        connect(p,&QLocalSocket::connected,this,[this,p,request]() mutable {
+        connect(p,&QLocalSocket::connected,this,[this,p,request,kind]() mutable {
+            if(active==p && (kind=="quick-setup" || kind=="quick-unlock") && !passfishTrustedQuickService(p)) {
+                request.fill(0); request.clear();
+                fail(p,"Quick access service could not be verified. Use the session lock code.");
+                return;
+            }
             if(active==p) p->write(request);
             request.fill(0); request.clear();
         });
