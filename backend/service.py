@@ -653,6 +653,7 @@ def auth_input(req, awaiting):
     return data + b"\n"
 
 def gui_terminal(conn, kind):
+    global QUICK_OWNER_PID
     secure_directory(SESSION)
     action = kind[4:]
     if not verified_cli():
@@ -737,6 +738,7 @@ def gui_terminal(conn, kind):
         if action == "unlock" and QUICK.configured():
             if ok and quick_credential:
                 QUICK.reactivate(bytes(quick_credential))
+                QUICK_OWNER_PID, _, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
             elif not ok:
                 QUICK.clear()
         native_ui_done(conn,ok,error)
