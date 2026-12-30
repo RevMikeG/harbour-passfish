@@ -759,6 +759,12 @@ def gui_terminal(conn, kind):
             except ChildProcessError:
                 pass
 
+def quick_protect_new_process(peer_pid):
+    # Do not inherit an unlocked UI gate across a newly launched app process.
+    if QUICK.configured() and peer_pid != QUICK_OWNER_PID:
+        GATE.close()
+
+
 def quick_operation(conn, req, peer_pid=None):
     """Authorized app-only PIN requests; never log input or cached credentials."""
     global QUICK_OWNER_PID
@@ -1313,8 +1319,7 @@ def main():
                             gui_install_cli(conn)
                         elif set(req) == {"kind"} and req["kind"] == "native-status-ui":
                             peer_pid, _, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-                            if QUICK.configured() and peer_pid != QUICK_OWNER_PID:
-                                GATE.close()
+                            quick_protect_new_process(peer_pid)
                             respond(conn,{"ok":True,"data":native_ui_status()})
                         elif set(req) == {"kind"} and req["kind"] in ("gui-native-backup","gui-native-forget"):
                             native_ui_operation(conn,req["kind"])
