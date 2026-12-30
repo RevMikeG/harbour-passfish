@@ -2,7 +2,7 @@
 Description=Passfish background service
 [Service]
 Type=simple
-ExecStart=/usr/bin/python3 /usr/share/harbour-passfish/backend/service.py
+ExecStart=/usr/bin/python3 -I /usr/share/harbour-passfish/backend/service.py
 UnsetEnvironment=LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT LD_DEBUG PYTHONPATH PYTHONHOME PYTHONSTARTUP PYTHONINSPECT QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QT_QPA_PLATFORMTHEME QT_QPA_GENERIC_PLUGINS QML2_IMPORT_PATH QML_IMPORT_PATH
 Restart=no
 UMask=0077
