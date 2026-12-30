@@ -1290,6 +1290,9 @@ def main():
         raise RuntimeError("Must run as normal user")
     os.umask(0o077)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(4, 0, 0, 0, 0) != 0:  # PR_SET_DUMPABLE
+        raise RuntimeError("Cannot protect backend memory")
     join_private_keyring()
     secure_directory(RUNTIME)
     secure_directory(SESSION)
