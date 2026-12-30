@@ -164,7 +164,7 @@ class BackendTests(unittest.TestCase):
             self.assertFalse(response.call_args.args[1]["ok"])
 
     def test_native_ui_status_only_booleans(self):
-        self.assertEqual(set(b.native_ui_status()),{"saved","ready","unlocked","has_session","keyboard_enabled","cli_available"})
+        self.assertEqual(set(b.native_ui_status()),{"saved","ready","unlocked","has_session","keyboard_enabled","cli_available","quick_configured","quick_available"})
         self.assertTrue(all(isinstance(v,bool) for v in b.native_ui_status().values()))
 
     def test_operations_allowlisted(self):
